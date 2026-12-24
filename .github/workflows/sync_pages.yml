@@ -1,0 +1,56 @@
+name: Sync Static Mirror & Deploy Pages
+
+on:
+  schedule:
+    - cron: '15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fq-panel-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Sync public static bundle from HF Space
+        run: |
+          pip install -q huggingface_hub
+          python -c "
+          import os, shutil
+          from pathlib import Path
+          from huggingface_hub import snapshot_download
+          src = Path(snapshot_download(repo_id='ab102356/football-quant-panel', repo_type='space', local_dir='/tmp/hf_static'))
+          root = Path('.')
+          for item in ('index.html', 'radar', 'score'):
+              dst = root / item
+              if dst.is_dir(): shutil.rmtree(dst)
+              elif dst.is_file(): dst.unlink()
+              s = src / item
+              if s.is_dir(): shutil.copytree(s, dst)
+              elif s.is_file(): shutil.copy2(s, dst)
+          (root / '.nojekyll').write_text('', encoding='utf-8')
+          print('SYNCED OK:', sum(1 for p in root.rglob('*') if p.is_file() and '.git' not in p.parts), 'files')
+          "
+
+      - name: Commit and push mirror
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "sync static panel $(date -u +'%Y-%m-%d %H:%M UTC')"
+            git push
+          else
+            echo "No changes to commit."
+          fi
