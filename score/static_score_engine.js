@@ -1,0 +1,502 @@
+/* 浏览器端静态只读适配器：盘面波胆面板 (COM-Poisson+双变量 / 经典 DC 精算 + 6.3 万场严格 PIT k-NN 实时检索) */
+(function () {
+  const _origFetch = window.fetch.bind(window);
+  const _memCache = new Map();
+  let _knnPromise = null;
+
+  function _jsonResp(obj, status) {
+    return new Response(JSON.stringify(obj), {
+      status: status || 200,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+
+  async function _loadStaticJson(relPath) {
+    if (_memCache.has(relPath)) return _memCache.get(relPath);
+    const r = await _origFetch(relPath, { cache: 'no-store' });
+    if (!r.ok) throw new Error('静态数据未找到: ' + relPath);
+    const d = await r.json();
+    _memCache.set(relPath, d);
+    return d;
+  }
+
+  // ---- 数学内核：严格对齐 match_profile_readonly.py (COM-Poisson ν=1.08 + 双变量 λ3=0.04 + 温和 DC ρ=-0.02 + 2-0/0-2反扑0.06) ----
+  function _comPmf(lam, nu, maxK) {
+    const mu = Math.max(0.05, Number(lam));
+    const v = Math.max(0.5, Number(nu));
+    const logFact = [0];
+    for (let k = 1; k <= maxK; k++) logFact[k] = logFact[k - 1] + Math.log(k);
+    // 二分/牛顿找 logLam 使均值等于 mu
+    let logL = Math.log(mu);
+    for (let it = 0; it < 18; it++) {
+      let mx = -1e30;
+      const lp = new Array(maxK + 1);
+      for (let k = 0; k <= maxK; k++) {
+        lp[k] = k * logL - v * logFact[k];
+        if (lp[k] > mx) mx = lp[k];
+      }
+      let z = 0, e1 = 0, e2 = 0;
+      for (let k = 0; k <= maxK; k++) {
+        const w = Math.exp(lp[k] - mx);
+        z += w;
+        e1 += k * w;
+        e2 += k * k * w;
+      }
+      const mean = e1 / z;
+      const vari = Math.max(1e-6, e2 / z - mean * mean);
+      const diff = mean - mu;
+      if (Math.abs(diff) < 1e-6) break;
+      logL -= Math.max(-1.0, Math.min(1.0, diff / vari));
+    }
+    let mx = -1e30;
+    const lp = new Array(maxK + 1);
+    for (let k = 0; k <= maxK; k++) {
+      lp[k] = k * logL - v * logFact[k];
+      if (lp[k] > mx) mx = lp[k];
+    }
+    const pmf = new Array(maxK + 1);
+    let z = 0;
+    for (let k = 0; k <= maxK; k++) { pmf[k] = Math.exp(lp[k] - mx); z += pmf[k]; }
+    for (let k = 0; k <= maxK; k++) pmf[k] /= z;
+    return pmf;
+  }
+
+  function _poisPmf(lam, maxK) {
+    const mu = Math.max(1e-6, Number(lam));
+    const out = new Array(maxK + 1);
+    out[0] = Math.exp(-mu);
+    for (let k = 1; k <= maxK; k++) out[k] = out[k - 1] * mu / k;
+    let s = 0;
+    for (let k = 0; k <= maxK; k++) s += out[k];
+    for (let k = 0; k <= maxK; k++) out[k] /= (s || 1);
+    return out;
+  }
+
+  function _buildMatrix(lh, la, engine, rhoOpt) {
+    const MAXG = 10;
+    const eng = (engine === 'classic_dc') ? 'classic_dc' : 'com_biv';
+    const mat = Array.from({ length: MAXG + 1 }, () => new Array(MAXG + 1).fill(0));
+    if (eng === 'classic_dc') {
+      const rho = (rhoOpt != null && Number.isFinite(Number(rhoOpt))) ? Number(rhoOpt) : -0.08;
+      const ph = _poisPmf(lh, MAXG), pa = _poisPmf(la, MAXG);
+      let s = 0;
+      for (let h = 0; h <= MAXG; h++) {
+        for (let a = 0; a <= MAXG; a++) {
+          let tau = 1.0;
+          if (h === 0 && a === 0) tau = 1.0 - lh * la * rho;
+          else if (h === 0 && a === 1) tau = 1.0 + lh * rho;
+          else if (h === 1 && a === 0) tau = 1.0 + la * rho;
+          else if (h === 1 && a === 1) tau = 1.0 - rho;
+          const p = Math.max(0, ph[h] * pa[a] * tau);
+          mat[h][a] = p;
+          s += p;
+        }
+      }
+      for (let h = 0; h <= MAXG; h++) for (let a = 0; a <= MAXG; a++) mat[h][a] /= (s || 1);
+      return { mat, meta: { engine: 'classic_dc', rho } };
+    }
+    const nu = 1.08, lam3 = Math.min(0.04, 0.35 * Math.min(lh, la)), rho = -0.02, cb = 0.06;
+    const ph = _comPmf(Math.max(0.05, lh - lam3), nu, MAXG);
+    const pa = _comPmf(Math.max(0.05, la - lam3), nu, MAXG);
+    const p3 = _poisPmf(lam3, MAXG);
+    for (let x = 0; x <= MAXG; x++) {
+      for (let y = 0; y <= MAXG; y++) {
+        const base = ph[x] * pa[y];
+        if (base <= 1e-14) continue;
+        for (let z = 0; z <= MAXG; z++) {
+          const h = x + z, a = y + z;
+          if (h > MAXG || a > MAXG) break;
+          mat[h][a] += base * p3[z];
+        }
+      }
+    }
+    mat[0][0] *= Math.max(0, 1.0 - lh * la * rho);
+    mat[0][1] *= Math.max(0, 1.0 + lh * rho);
+    mat[1][0] *= Math.max(0, 1.0 + la * rho);
+    mat[1][1] *= Math.max(0, 1.0 - rho);
+    const d20 = mat[2][0] * cb, d02 = mat[0][2] * cb;
+    mat[2][0] -= d20; mat[2][1] += d20;
+    mat[0][2] -= d02; mat[1][2] += d02;
+    let s = 0;
+    for (let h = 0; h <= MAXG; h++) for (let a = 0; a <= MAXG; a++) s += mat[h][a];
+    for (let h = 0; h <= MAXG; h++) for (let a = 0; a <= MAXG; a++) mat[h][a] /= (s || 1);
+    return { mat, meta: { engine: 'com_biv', nu, lam3, rho, comeback: cb } };
+  }
+
+  function _ahStats(mat, line) {
+    // 亚盘按主让为负 (-0.5 => 主队需净胜 >= 1 球)
+    const parts = (Math.abs((line * 4) % 2) === 1) ? [line - 0.25, line + 0.25] : [line];
+    let hw = 0, push = 0, aw = 0;
+    for (const ln of parts) {
+      let w = 0, p = 0, l = 0;
+      for (let h = 0; h < mat.length; h++) {
+        for (let a = 0; a < mat[h].length; a++) {
+          const d = (h - a) + ln;
+          if (d > 1e-9) w += mat[h][a];
+          else if (d < -1e-9) l += mat[h][a];
+          else p += mat[h][a];
+        }
+      }
+      hw += w / parts.length; push += p / parts.length; aw += l / parts.length;
+    }
+    const np = Math.max(1e-9, hw + aw);
+    const pH = hw / np, pA = aw / np;
+    return {
+      home_cov_pct: +(hw * 100).toFixed(1),
+      push_pct: +(push * 100).toFixed(1),
+      fair_h: +(1 / Math.max(0.02, pH) - 1).toFixed(3),
+      fair_a: +(1 / Math.max(0.02, pA) - 1).toFixed(3),
+      pH,
+    };
+  }
+
+  function _ouStats(mat, line) {
+    const parts = (Math.abs((line * 4) % 2) === 1) ? [line - 0.25, line + 0.25] : [line];
+    let ov = 0, push = 0, un = 0;
+    for (const ln of parts) {
+      let o = 0, p = 0, u = 0;
+      for (let h = 0; h < mat.length; h++) {
+        for (let a = 0; a < mat[h].length; a++) {
+          const d = (h + a) - ln;
+          if (d > 1e-9) o += mat[h][a];
+          else if (d < -1e-9) u += mat[h][a];
+          else p += mat[h][a];
+        }
+      }
+      ov += o / parts.length; push += p / parts.length; un += u / parts.length;
+    }
+    const np = Math.max(1e-9, ov + un);
+    const pO = ov / np, pU = un / np;
+    return {
+      over_cov_pct: +(ov * 100).toFixed(1),
+      push_pct: +(push * 100).toFixed(1),
+      fair_o: +(1 / Math.max(0.02, pO) - 1).toFixed(3),
+      fair_u: +(1 / Math.max(0.02, pU) - 1).toFixed(3),
+      pO,
+    };
+  }
+
+  function _fmtL(v) {
+    const n = Math.abs(v) < 1e-9 ? 0 : v;
+    return (n > 0 ? '+' : '') + n.toFixed(2);
+  }
+
+  function _buildScoreProfile(lh, la, calcAh, ouLine, engine, rhoOpt) {
+    const { mat, meta } = _buildMatrix(lh, la, engine, rhoOpt);
+    const MAXG = mat.length - 1;
+    let pH = 0, pD = 0, pA = 0, pBtts = 0, pLe2 = 0, pGe3 = 0, pHge2 = 0, pAge2 = 0, expG = 0, expG2 = 0;
+    const goalBinsP = new Array(8).fill(0);
+    const scores = [];
+    for (let h = 0; h <= MAXG; h++) {
+      for (let a = 0; a <= MAXG; a++) {
+        const p = mat[h][a];
+        const g = h + a;
+        expG += g * p; expG2 += g * g * p;
+        if (h > a) pH += p; else if (h === a) pD += p; else pA += p;
+        if (h > 0 && a > 0) pBtts += p;
+        if (g <= 2) pLe2 += p; else pGe3 += p;
+        if (h - a >= 2) pHge2 += p;
+        if (a - h >= 2) pAge2 += p;
+        goalBinsP[Math.min(7, g)] += p;
+        scores.push({ h, a, score: `${h}-${a}`, prob_pct: +(p * 100).toFixed(2), p });
+      }
+    }
+    scores.sort((x, y) => y.p - x.p);
+    const disp = (expG2 - expG * expG) / Math.max(1e-6, expG);
+    const grid5 = Array.from({ length: 5 }, (_, h) => Array.from({ length: 5 }, (_, a) => +(mat[h][a] * 100).toFixed(2)));
+    let sum5 = 0;
+    for (let h = 0; h < 5; h++) for (let a = 0; a < 5; a++) sum5 += mat[h][a];
+    const labels = ['0球', '1球', '2球', '3球', '4球', '5球', '6球', '7+球'];
+    const goalBins = goalBinsP.map((p, i) => ({ label: labels[i], prob_pct: +(p * 100).toFixed(2), k: i }));
+    const sortedGb = [...goalBins].sort((x, y) => y.prob_pct - x.prob_pct);
+    const jcTtg = {
+      primary: [sortedGb[0].label, sortedGb[1].label],
+      backup: sortedGb[2].label,
+      cover_pct: +(sortedGb[0].prob_pct + sortedGb[1].prob_pct + sortedGb[2].prob_pct).toFixed(1),
+      text: `${sortedGb[0].label}、${sortedGb[1].label}（防 ${sortedGb[2].label}）`,
+    };
+    function _ci(target) {
+      let best = { lo: 0, hi: 7, p: 1 };
+      for (let lo = 0; lo <= 7; lo++) {
+        let acc = 0;
+        for (let hi = lo; hi <= 7; hi++) {
+          acc += goalBinsP[hi];
+          if (acc >= target) {
+            if ((hi - lo) < (best.hi - best.lo) || ((hi - lo) === (best.hi - best.lo) && acc > best.p)) {
+              best = { lo, hi, p: acc };
+            }
+            break;
+          }
+        }
+      }
+      const hiLbl = best.hi >= 7 ? '7+' : String(best.hi);
+      return { lo: best.lo, hi: best.hi, label: `${best.lo}~${hiLbl}球`, prob_pct: +(best.p * 100).toFixed(1) };
+    }
+    // 反全零封 3 席波胆
+    const uLam = Math.min(lh, la);
+    const favIsHome = lh >= la;
+    const deltaAbs = Math.abs(lh - la);
+    const floor = deltaAbs >= 0.15 ? +(Math.max(0.50, 0.60 * Math.max(lh, la) - 0.30)).toFixed(2) : null;
+    const antiShutout = floor != null && uLam >= floor;
+    const rec3 = scores.slice(0, 3).map((x, i) => ({ score: x.score, prob_pct: x.prob_pct, role: i === 0 ? '首选' : (i === 1 ? '次选' : '防冷') }));
+    if (antiShutout) {
+      const allZero = rec3.every(r => {
+        const [hs, as] = r.score.split('-').map(Number);
+        return favIsHome ? (as === 0) : (hs === 0);
+      });
+      if (allZero) {
+        const bttsCand = scores.find(s => s.h > 0 && s.a > 0 && !rec3.some(r => r.score === s.score));
+        if (bttsCand) rec3[2] = { score: bttsCand.score, prob_pct: bttsCand.prob_pct, role: '反零封防' };
+      }
+    }
+    // 公平主盘
+    const fairAh = Math.round((la - lh) * 4) / 4;
+    const fairOu = Math.round(expG * 4) / 4;
+    const mainAh = calcAh != null ? calcAh : fairAh;
+    const mainOu = ouLine != null ? ouLine : fairOu;
+    const ahLadder = [-0.5, -0.25, 0, 0.25, 0.5].map(d => {
+      const ln = mainAh + d;
+      const st = _ahStats(mat, ln);
+      return { line: ln, line_txt: _fmtL(ln), is_main: Math.abs(d) < 1e-9, ...st };
+    });
+    const ouLadder = [-0.5, -0.25, 0, 0.25, 0.5].map(d => {
+      const ln = Math.max(0.5, mainOu + d);
+      const st = _ouStats(mat, ln);
+      return { line: ln, line_txt: ln.toFixed(2), is_main: Math.abs(d) < 1e-9, ...st };
+    });
+    return {
+      lh: +lh.toFixed(3), la: +la.toFixed(3), Lam: +(lh + la).toFixed(3),
+      expected_g: +expG.toFixed(3), delta: +(lh - la).toFixed(3), dispersion: +disp.toFixed(3),
+      p_home_pct: +(pH * 100).toFixed(1), p_draw_pct: +(pD * 100).toFixed(1), p_away_pct: +(pA * 100).toFixed(1),
+      p_le2_pct: +(pLe2 * 100).toFixed(1), p_ge3_pct: +(pGe3 * 100).toFixed(1),
+      p_btts_pct: +(pBtts * 100).toFixed(1), p_h_ge2_pct: +(pHge2 * 100).toFixed(1), p_a_ge2_pct: +(pAge2 * 100).toFixed(1),
+      fair_ah: fairAh, fair_ou: fairOu,
+      grid_5x5: grid5, grid_other_pct: +(Math.max(0, 1 - sum5) * 100).toFixed(2),
+      goal_bins: goalBins, jc_ttg: jcTtg, goal_ci: { ci50: _ci(0.50), ci75: _ci(0.75) },
+      rec3, top8: scores.slice(0, 8).map(x => ({ score: x.score, prob_pct: x.prob_pct })),
+      underdog_floor: { who: favIsHome ? '客队' : '主队', u_lam: +uLam.toFixed(2), floor, anti_shutout_active: antiShutout },
+      ah_ladder: ahLadder, ou_ladder: ouLadder,
+      score_engine_meta: meta, goal_guidance: [],
+    };
+  }
+
+  function _fitLambdaFromAsian(ahLine, ahHw, ahAw, ouLine, ouOw, ouUw, engine) {
+    // 2D 坐标网格精化（<3ms）反推纯亚洲 (λH, λA)
+    const pH_tgt = (1 / (1 + ahHw)) / ((1 / (1 + ahHw)) + (1 / (1 + ahAw)));
+    const pO_tgt = (1 / (1 + ouOw)) / ((1 / (1 + ouOw)) + (1 / (1 + ouUw)));
+    let lam = Math.max(1.2, Math.min(4.8, ouLine + (pO_tgt - 0.5) * 1.4));
+    let del = Math.max(-3.0, Math.min(3.0, -ahLine + (pH_tgt - 0.5) * 1.2));
+    for (const step of [0.30, 0.12, 0.04, 0.015]) {
+      for (let it = 0; it < 4; it++) {
+        let bestLoss = 1e9, bLam = lam, bDel = del;
+        for (const dL of [-step, 0, step]) {
+          for (const dD of [-step, 0, step]) {
+            const cL = Math.max(0.6, Math.min(6.0, lam + dL));
+            const cD = Math.max(-4.5, Math.min(4.5, del + dD));
+            const lh = Math.max(0.15, (cL + cD) / 2), la = Math.max(0.15, (cL - cD) / 2);
+            const { mat } = _buildMatrix(lh, la, engine, -0.08);
+            const eH = _ahStats(mat, ahLine).pH - pH_tgt;
+            const eO = _ouStats(mat, ouLine).pO - pO_tgt;
+            const loss = eH * eH + eO * eO;
+            if (loss < bestLoss) { bestLoss = loss; bLam = cL; bDel = cD; }
+          }
+        }
+        lam = bLam; del = bDel;
+      }
+    }
+    return [Math.max(0.15, (lam + del) / 2), Math.max(0.15, (lam - del) / 2)];
+  }
+
+  function _parseNumList(v) {
+    if (Array.isArray(v)) return v.map(Number).filter(Number.isFinite);
+    if (typeof v === 'string' && v.trim()) {
+      return v.replace(/[，,/]/g, ' ').split(/\s+/).map(Number).filter(Number.isFinite);
+    }
+    return [];
+  }
+
+  function _wilson95(k, n) {
+    if (!n) return null;
+    const z = 1.95996398454, p = k / n, z2 = z * z;
+    const den = 1 + z2 / n, ctr = (p + z2 / (2 * n)) / den;
+    const half = (z * Math.sqrt((p * (1 - p) + z2 / (4 * n)) / n)) / den;
+    return [+(Math.max(0, ctr - half) * 100).toFixed(1), +(Math.min(1, ctr + half) * 100).toFixed(1)];
+  }
+
+  async function _ensureKnn() {
+    if (!_knnPromise) _knnPromise = _loadStaticJson('data/knn_compact.json');
+    return _knnPromise;
+  }
+
+  async function _handleSimilar(params) {
+    const lh = Number(params.get('lh') || 0), la = Number(params.get('la') || 0);
+    if (!(lh > 0.05 && la > 0.05)) throw new Error('λH 与 λA 须大于 0.05');
+    const lg = (params.get('league') || '').trim();
+    const reqScope = (params.get('scope') || 'auto').trim().toLowerCase();
+    const tol = Math.max(0.05, Math.min(0.50, Number(params.get('tol') || 0.15)));
+    const lim = Math.max(5, Math.min(60, Number(params.get('limit') || 20)));
+    const cutoff = (params.get('before') || '').trim().slice(0, 16);
+    const exMid = (params.get('mid') || '').trim();
+    const ahS = (params.get('ah') || '').trim();
+    const ahLine = ahS !== '' ? Number(ahS) : null;
+    const eng = (params.get('engine') || 'com_biv').trim();
+
+    const raw = await _ensureKnn();
+    const lgs = raw.lgs || [];
+    const rows = raw.rows || [];
+    const lgIdx = lg ? lgs.indexOf(lg) : -1;
+
+    let samePoolN = 0, allPoolN = 0;
+    const sameHits = [], allHits = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      // 格式: [mid, ko, lg_i, h, a, lh100, la100, ah4, ou4, hg, ag]
+      if (exMid && String(r[0]) === exMid) continue;
+      if (cutoff && r[1] && r[1] >= cutoff) continue;
+      allPoolN++;
+      const isSame = lgIdx >= 0 && r[2] === lgIdx;
+      if (isSame) samePoolN++;
+      const rLh = r[5] / 100, rLa = r[6] / 100;
+      const dLh = Math.abs(rLh - lh), dLa = Math.abs(rLa - la);
+      if (dLh <= tol + 1e-9 && dLa <= tol + 1e-9) {
+        const dist = dLh + dLa;
+        allHits.push([dist, r]);
+        if (isSame) sameHits.push([dist, r]);
+      }
+    }
+    const effScope = (reqScope === 'league' || (reqScope === 'auto' && sameHits.length >= 12)) ? 'league' : 'all';
+    const picked = effScope === 'league' ? sameHits : allHits;
+    picked.sort((a, b) => a[0] - b[0]);
+
+    const poRef = _buildScoreProfile(lh, la, ahLine, null, eng, -0.08);
+    const nM = picked.length;
+    const grade = nM >= 30 ? 'robust' : (nM >= 10 ? 'moderate' : 'sparse');
+    const gradeLbl = nM >= 30 ? '稳健 (≥30)' : (nM >= 10 ? '参考 (10~29)' : '偏少 (<10)');
+
+    let empirical = null, topScores = [], neighbors = [], avgDist = 0;
+    if (nM > 0) {
+      let hw = 0, dr = 0, aw = 0, ov25 = 0, btts = 0, gSum = 0, ahW = 0, ahP = 0, ahL = 0;
+      const scCnt = new Map();
+      for (const [d, r] of picked) {
+        avgDist += d;
+        const hg = r[9], ag = r[10], g = hg + ag;
+        gSum += g;
+        if (hg > ag) hw++; else if (hg === ag) dr++; else aw++;
+        if (g >= 3) ov25++;
+        if (hg > 0 && ag > 0) btts++;
+        const sk = `${hg}-${ag}`;
+        scCnt.set(sk, (scCnt.get(sk) || 0) + 1);
+        if (ahLine != null && Number.isFinite(ahLine)) {
+          const diff = (hg - ag) + ahLine;
+          if (diff > 0.125) ahW++; else if (diff < -0.125) ahL++; else ahP++;
+        }
+      }
+      avgDist = +(avgDist / nM).toFixed(3);
+      const hp = +(hw / nM * 100).toFixed(1), dp = +(dr / nM * 100).toFixed(1), ap = +(aw / nM * 100).toFixed(1);
+      const op = +(ov25 / nM * 100).toFixed(1), bp = +(btts / nM * 100).toFixed(1);
+      empirical = {
+        home_win: hw, draw: dr, away_win: aw, over25: ov25, btts,
+        home_pct: hp, draw_pct: dp, away_pct: ap, over25_pct: op, btts_pct: bp,
+        avg_goals: +(gSum / nM).toFixed(2),
+        home_ci95: _wilson95(hw, nM), draw_ci95: _wilson95(dr, nM), away_ci95: _wilson95(aw, nM), over25_ci95: _wilson95(ov25, nM),
+        home_diff_pp: +(hp - poRef.p_home_pct).toFixed(1),
+        draw_diff_pp: +(dp - poRef.p_draw_pct).toFixed(1),
+        away_diff_pp: +(ap - poRef.p_away_pct).toFixed(1),
+        over25_diff_pp: +(op - poRef.p_ge3_pct).toFixed(1),
+        btts_diff_pp: +(bp - poRef.p_btts_pct).toFixed(1),
+        ah_cover: (ahLine != null && Number.isFinite(ahLine)) ? {
+          line_txt: _fmtL(ahLine), home_win: ahW, push: ahP, home_loss: ahL,
+          home_nonpush_pct: (ahW + ahL) > 0 ? +(ahW / (ahW + ahL) * 100).toFixed(1) : null,
+        } : null,
+      };
+      topScores = Array.from(scCnt.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([score, count]) => ({ score, count }));
+      neighbors = picked.slice(0, lim).map(([d, r]) => ({
+        mid: String(r[0]), ko: r[1], league: lgs[r[2]] || '', home: r[3], away: r[4],
+        lh: r[5] / 100, la: r[6] / 100, ah: r[7] != null ? r[7] / 4 : null, ou: r[8] != null ? r[8] / 4 : null,
+        score: `${r[9]}-${r[10]}`, result: r[9] > r[10] ? '主胜' : (r[9] === r[10] ? '平' : '客胜'), dist: +d.toFixed(3),
+      }));
+    }
+    return {
+      query: { lh, la, league: lg, scope_effective: effScope, tol, before_kickoff: cutoff || null },
+      pool: { all_pool_n: allPoolN, same_league_pool_n: samePoolN, all_matched_n: allHits.length, same_league_matched_n: sameHits.length },
+      n_matched: nM, avg_dist: avgDist, sample_grade: grade, sample_label: gradeLbl,
+      model_ref: { home_pct: poRef.p_home_pct, draw_pct: poRef.p_draw_pct, away_pct: poRef.p_away_pct, expected_g: poRef.expected_g, over25_pct: poRef.p_ge3_pct, btts_pct: poRef.p_btts_pct, rec3: poRef.rec3.map(x => x.score) },
+      empirical, top_scores: topScores, neighbors,
+    };
+  }
+
+  function _handleManualCalc(payload) {
+    const home = String(payload.home || '主队').trim() || '主队';
+    const away = String(payload.away || '客队').trim() || '客队';
+    const league = String(payload.league || '').trim();
+    const eng = String(payload.score_engine || 'com_biv');
+    const rho = payload.rho !== '' && payload.rho != null ? Number(payload.rho) : -0.08;
+    const lAh = _parseNumList(payload.live_ah), lOu = _parseNumList(payload.live_ou);
+    const xgH = Number(payload.xg_home), xgA = Number(payload.xg_away);
+    let lh = 1.4, la = 1.2, mode = '浏览器纯JS泊松精算', ahObj = null, ouObj = null;
+    if (lAh.length >= 2 && lOu.length >= 2) {
+      const ahL = lAh[0], ahHw = lAh[1], ahAw = lAh[2] != null ? lAh[2] : Math.max(0.5, 1.88 - ahHw);
+      const ouL = lOu[0], ouOw = lOu[1], ouUw = lOu[2] != null ? lOu[2] : Math.max(0.5, 1.88 - ouOw);
+      [lh, la] = _fitLambdaFromAsian(ahL, ahHw, ahAw, ouL, ouOw, ouUw, eng);
+      mode = '纯亚洲盘口 · 浏览器实时精算';
+      ahObj = { n: 1, ln_on: 1, calc_il: ahL, calc_ll: ahL, ll: ahL, ihw: ahHw, iaw: ahAw, lhw: ahHw, law: ahAw, k1: 0.96, mid1: 0.92, lock_ratio: 1 };
+      ouObj = { n: 1, ln_on: 1, il: ouL, ll: ouL, iow: ouOw, iuw: ouUw, low: ouOw, luw: ouUw, k1: 0.96, mid1: 0.92 };
+    } else if (Number.isFinite(xgH) && xgH > 0.05 && Number.isFinite(xgA) && xgA > 0.05) {
+      lh = xgH; la = xgA; mode = '独立 xG · 浏览器实时精算';
+    } else {
+      throw new Error('静态公开模式请填写「即盘亚盘 + 即盘大小球」或「主/客场均 xG」进行浏览器实时精算');
+    }
+    const po = _buildScoreProfile(lh, la, ahObj ? ahObj.calc_ll : null, ouObj ? ouObj.ll : null, eng, rho);
+    return {
+      model_mode: mode,
+      meta: { cp_no: '即时精算', league, kickoff: '', home, away },
+      gate: { status: 'PASS', violations: [], soft_warnings: [] },
+      consistency: { structure: '浏览器端纯 JS 实时求解（零服务器写盘）' },
+      poisson: po, ah: ahObj, ou: ouObj, dLam: 0, dDelta: 0, alerts: [], core_books: [], v534_picks: [],
+      compact_text: `${home} vs ${away} (${league}) | λH=${po.lh} λA=${po.la} Λ=${po.expected_g} | 3席波胆: ${po.rec3.map(x => `${x.score}(${x.prob_pct}%)`).join('/')} | 竞彩总球: ${po.jc_ttg.text}`,
+    };
+  }
+
+  window.fetch = async function (input, init) {
+    const urlStr = typeof input === 'string' ? input : (input && input.url) || '';
+    const m = urlStr.match(/(?:^|\/)api\/([^?#]+)(?:\?(.*))?$/);
+    if (!m) return _origFetch(input, init);
+    const ep = m[1];
+    const params = new URLSearchParams(m[2] || '');
+    try {
+      if (ep === 'days') return _jsonResp(await _loadStaticJson('data/days.json'));
+      if (ep === 'day') {
+        const ds = params.get('date') || '';
+        try {
+          return _jsonResp(await _loadStaticJson(`data/days/${ds}.json`));
+        } catch (_e) {
+          return _jsonResp({ date: ds, weekday: '', mode: 'daily_all', dir_name: ds, n_total: 0, n_finished: 0, n_upcoming: 0, n_pass: 0, sources_used: [], hit_summary: { n_total: 0, n_finished: 0 }, matches: [] });
+        }
+      }
+      if (ep === 'league_calibration') {
+        const eng = params.get('engine') === 'classic_dc' ? 'classic_dc' : 'com_biv';
+        return _jsonResp(await _loadStaticJson(`data/league_calibration_${eng}.json`));
+      }
+      if (ep === 'v534_recent') return _jsonResp(await _loadStaticJson('data/v534_recent.json'));
+      if (ep === 'history') return _jsonResp(await _loadStaticJson('data/history.json'));
+      if (ep === 'similar') return _jsonResp(await _handleSimilar(params));
+      if (ep === 'score_from_lambda') {
+        const lh = Number(params.get('lh') || 0), la = Number(params.get('la') || 0);
+        const ah = params.get('ah') ? Number(params.get('ah')) : null;
+        const ou = params.get('ou') ? Number(params.get('ou')) : null;
+        const eng = params.get('engine') || 'com_biv';
+        return _jsonResp(_buildScoreProfile(lh, la, ah, ou, eng, -0.08));
+      }
+      if (ep === 'calc') {
+        const payload = JSON.parse((init && init.body) || '{}');
+        return _jsonResp(_handleManualCalc(payload));
+      }
+      if (ep === 'paste') {
+        return _jsonResp({ error: '静态托管模式请切至「表单即时精算」输入亚盘/大小球或 xG（浏览器 5ms 实时出结果）' }, 400);
+      }
+      return _jsonResp({ error: '静态公开模式已禁用该操作' }, 403);
+    } catch (e) {
+      return _jsonResp({ error: String(e && e.message ? e.message : e) }, 400);
+    }
+  };
+})();

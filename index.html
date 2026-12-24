@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>足球量化微结构与波胆校准 · 公开只读工作台</title>
+<style>
+:root{--bg:#0b111a;--card:#121b28;--line:#233146;--text:#e6edf7;--muted:#8fa3be;--brand:#38bdf8;--green:#22c55e}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(circle at top,#142238,#0b111a 60%);color:var(--text);font:14px/1.6 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;display:flex;align-items:center;justify-content:center;padding:24px}
+.wrap{max-width:860px;width:100%}
+.head{text-align:center;margin-bottom:26px}
+.head h1{margin:0 0 8px;font-size:24px;letter-spacing:.3px}
+.head p{margin:0;color:var(--muted);font-size:13.5px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.card{display:block;text-decoration:none;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px;transition:.18s ease}
+.card:hover{border-color:var(--brand);transform:translateY(-2px);box-shadow:0 12px 30px rgba(0,0,0,.35)}
+.tag{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:700;background:rgba(56,189,248,.14);color:var(--brand);margin-bottom:10px}
+.tag.g{background:rgba(34,197,94,.14);color:var(--green)}
+.card h2{margin:0 0 8px;font-size:18px}
+.card p{margin:0 0 14px;color:var(--muted);font-size:13px}
+.cta{color:var(--brand);font-weight:700;font-size:13px}
+.foot{margin-top:20px;text-align:center;color:var(--muted);font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <h1>足球赔率微结构与概率校准 · 公开只读双看板</h1>
+    <p>主副严格隔离 · 纯只读公开模式 · 仅供体育市场数据研究与概率校准复盘 · 数据更新于 2026-12-24 23:29</p>
+  </div>
+  <div class="cards">
+    <a class="card" href="score/">
+      <span class="tag">副面板 · 概率校准与解构</span>
+      <h2>🎯 盘面解构与泊松波胆面板</h2>
+      <p>全赛池每日波胆全景 · COM-Poisson+双变量 5×5 热力矩阵 · 6.3 万场严格 PIT 历史相似盘面 k-NN 实时对照 · 30 日分联赛 RPS/NLL/ECE 校准透视 · 即时精算（不写盘）。</p>
+      <div class="cta">进入波胆解构面板 →</div>
+    </a>
+    <a class="card" href="radar/">
+      <span class="tag g">主看板 · v5.3.4 Top-Down</span>
+      <h2>📊 v5.3.4 影子推单流与账本复盘</h2>
+      <p>纯亚洲双尖端防撕裂与独立亚庄组共振 · 复利/单利曲线与回撤 · 三档仓位统计 · 逐月与分联赛收盘平博 CLV 透视（公开只读锁定 shadow 演示口径）。</p>
+      <div class="cta">进入 v5.3.4 主看板 →</div>
+    </a>
+  </div>
+  <div class="foot">⚠️ 本站仅用于历史数据复盘、盘面结构研究与概率校准可视化，不构成任何投注建议或收益承诺。</div>
+</div>
+</body>
+</html>
