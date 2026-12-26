@@ -911,6 +911,17 @@ async function loadDays(preserveSelection){
   const res = await apiFetch('/api/days').then(r => r.json());
   state.today = res.today || new Date().toISOString().slice(0, 10);
   state.days = res.days || [];
+  state.archiveRange = res.archive_range || null;
+  if(state.archiveRange && state.archiveRange.min_date){
+    const ar = state.archiveRange;
+    const tip = `直接跳转全年任意日期（归档覆盖 ${ar.min_date} ~ ${ar.max_date}，共 ${ar.n_days} 天）`;
+    ['#dayPicker', '#snapDatePicker'].forEach(sel => {
+      const el = $(sel);
+      if(!el) return;
+      el.min = ar.min_date;
+      el.title = tip;
+    });
+  }
   if(!preserveSelection || !state.activeDate){
     state.activeDate = state.today;
   }
@@ -939,7 +950,9 @@ function renderOverviewKpis(data){
     ? `未开赛 ${data.n_upcoming ?? 0} ｜ 已完场 ${data.n_finished ?? 0}`
     : esc(data.dir_name);
   const srcTxt = isDaily
-    ? ((data.sources_used && data.sources_used.length) ? `不区分赛池 · ${data.sources_used.join(' + ')}` : '当日暂无本地数据（可点上方「补全当日全赛池」）')
+    ? ((data.sources_used && data.sources_used.length)
+      ? `不区分赛池 · ${data.sources_used.join(' + ')}`
+      : (PUB_CFG.public_readonly ? '当日暂无已归档比赛（可通过上方日期选择器翻看全年归档日）' : '当日暂无本地数据（可点上方「补全当日全赛池」）'))
     : `占比 ${data.n_total ? (data.n_pass/data.n_total*100).toFixed(1) : 0}%`;
   const hitSubExtra = (hs.top3_mass_pct != null ? ` ｜ 3席质 ${hs.top3_mass_pct}%` : '')
     + (hs.score_nll != null ? ` ｜ NLL ${hs.score_nll}` : '');
@@ -1077,11 +1090,18 @@ function renderMatchList(){
   if(!arr.length){
     const isEmptyDay = state.viewMode === 'daily' && state.dirData && state.dirData.n_total === 0;
     if(isEmptyDay){
-      box.innerHTML = `<div style="padding:18px" class="muted">
+      if(PUB_CFG.public_readonly){
+        const ar = state.archiveRange;
+        const rangeHint = (ar && ar.min_date) ? `（当前已归档 ${esc(ar.min_date)} ~ ${esc(ar.max_date)}，共 ${ar.n_days} 天）` : '';
+        box.innerHTML = `<div style="padding:18px" class="muted">📅 ${esc(state.activeDate)} 暂无已归档场次${rangeHint}。可用上方日期选择器直接跳转其他历史日期。</div>`;
+        $('#matchDetail').innerHTML = `<div class="muted">公网静态只读模式支持按日期选择器翻看全年已归档历史赛日${rangeHint}。</div>`;
+      }else{
+        box.innerHTML = `<div style="padding:18px" class="muted">
         <div style="margin-bottom:10px">📅 ${esc(state.activeDate)} 暂无本地归档场次（可能当日停机未抓或尚未开盘）。</div>
         <button class="primary" onclick="triggerSyncDate('${esc(state.activeDate)}')">🔄 一键补全 ${esc(state.activeDate)} 全赛池波胆</button>
       </div>`;
-      $('#matchDetail').innerHTML = `<div class="muted">点击左侧「一键补全全赛池波胆」即可拉取 ${esc(state.activeDate)} 全部比赛（不区分赛池，含杯赛/友谊赛/联赛）的纯赛前尖端盘口与完场比分。</div>`;
+        $('#matchDetail').innerHTML = `<div class="muted">点击左侧「一键补全全赛池波胆」即可拉取 ${esc(state.activeDate)} 全部比赛（不区分赛池，含杯赛/友谊赛/联赛）的纯赛前尖端盘口与完场比分。</div>`;
+      }
     }else{
       box.innerHTML = '<div style="padding:16px" class="muted">当前筛选下无匹配场次</div>';
       $('#matchDetail').innerHTML = '<div class="muted">无匹配场次</div>';

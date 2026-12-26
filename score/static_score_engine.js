@@ -6,6 +6,9 @@
   const STATIC_TTL_MS = 60 * 1000;
   const KNN_TTL_MS = 60 * 60 * 1000;
   let _knnPromise = null;
+  let _knnByDateCache = null;
+  const _knnDayCache = new Map();
+  const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
   function _jsonResp(obj, status) {
     return new Response(JSON.stringify(obj), {
@@ -16,7 +19,7 @@
 
   async function _loadStaticJson(relPath, opts) {
     const force = Boolean(opts && opts.force);
-    const isKnn = String(relPath).includes('knn_index');
+    const isKnn = String(relPath).includes('knn_compact') || String(relPath).includes('knn_index');
     const ttlMs = (opts && Number.isFinite(opts.ttlMs)) ? opts.ttlMs : (isKnn ? KNN_TTL_MS : STATIC_TTL_MS);
     const now = Date.now();
     const hit = _memCache.get(relPath);
@@ -202,7 +205,7 @@
     return (n > 0 ? '+' : '') + n.toFixed(2);
   }
 
-  function _buildScoreProfile(lh, la, calcAh, ouLine, engine, rhoOpt) {
+  function _buildScoreProfileWithMat(lh, la, calcAh, ouLine, engine, rhoOpt) {
     const { mat, meta } = _buildMatrix(lh, la, engine, rhoOpt);
     const MAXG = mat.length - 1;
     let pH = 0, pD = 0, pA = 0, pBtts = 0, pLe2 = 0, pGe3 = 0, pHge2 = 0, pAge2 = 0, expG = 0, expG2 = 0;
@@ -270,6 +273,53 @@
         if (bttsCand) rec3[2] = { score: bttsCand.score, prob_pct: bttsCand.prob_pct, role: '反零封防' };
       }
     }
+    // 波胆集中度 / 可预测度与厚尾宽池诊断（与 match_profile_readonly.py 保持一致）
+    const pGe4 = goalBinsP[4] + goalBinsP[5] + goalBinsP[6] + goalBinsP[7];
+    const pGe4Pct = +(pGe4 * 100).toFixed(1);
+    const tailBins = goalBins.filter(b => b.prob_pct >= 5.0);
+    const tailLabels = tailBins.map(b => b.label);
+    const highTailLabels = tailBins.filter(b => b.k >= 4).map(b => b.label);
+    let scoreEntropy = 0;
+    let acc50 = 0;
+    let n50Scores = scores.length;
+    let found50 = false;
+    for (let i = 0; i < scores.length; i++) {
+      const pr = scores[i].p;
+      if (pr > 1e-12) scoreEntropy -= pr * Math.log2(pr);
+      if (!found50) {
+        acc50 += pr;
+        if (acc50 >= 0.50 - 1e-12) {
+          n50Scores = i + 1;
+          found50 = true;
+        }
+      }
+    }
+    const top3CoverPct = +(rec3.reduce((acc, x) => acc + x.prob_pct, 0)).toFixed(1);
+    let predLevel = 'moderate', predLabel = '中等集中', predWarn = false;
+    if (pGe4 >= 0.38 - 1e-9 || top3CoverPct < 26.0 || n50Scores >= 8) {
+      predLevel = 'high_variance'; predLabel = '高离散厚尾'; predWarn = true;
+    } else if (top3CoverPct >= 34.0 && pGe4 < 0.25) {
+      predLevel = 'concentrated'; predLabel = '高集中度'; predWarn = false;
+    }
+    const predictability = {
+      level: predLevel,
+      label: predLabel,
+      warn: predWarn,
+      top3_cover_pct: top3CoverPct,
+      n50_scores: n50Scores,
+      score_entropy: +scoreEntropy.toFixed(2),
+      p_ge4_pct: pGe4Pct,
+      tail_labels: tailLabels,
+      high_tail_labels: highTailLabels,
+    };
+    const goalGuidance = [];
+    if (predWarn) {
+      const htTxt = highTailLabels.length ? (' · 厚尾必含 ' + highTailLabels.join('/')) : '';
+      goalGuidance.push(`⚠ 高离散厚尾场（≥4球 ${pGe4Pct.toFixed(1)}% · 3席波胆仅覆 ${top3CoverPct.toFixed(1)}% · 50%覆盖需 ${n50Scores} 席${htTxt}）：单点波胆命中率天然偏低，宜侧重宽总球区间/尾档`);
+    }
+    if (meta.engine === 'com_biv' && (expG >= 3.0 || (calcAh != null && Math.abs(calcAh) >= 1.25))) {
+      goalGuidance.push(`欠离散领先收力生效（ν=${meta.nu.toFixed(2)}, λ3=${meta.lam3.toFixed(2)}）：总球离散比 ${disp.toFixed(2)}，已压低 6/7+ 超大比分虚高尾概率`);
+    }
     // 公平主盘
     const fairAh = Math.round((la - lh) * 4) / 4;
     const fairOu = Math.round(expG * 4) / 4;
@@ -285,20 +335,26 @@
       const st = _ouStats(mat, ln);
       return { line: ln, line_txt: ln.toFixed(2), is_main: Math.abs(d) < 1e-9, ...st };
     });
-    return {
+    const po = {
       lh: +lh.toFixed(3), la: +la.toFixed(3), Lam: +(lh + la).toFixed(3),
       expected_g: +expG.toFixed(3), delta: +(lh - la).toFixed(3), dispersion: +disp.toFixed(3),
       p_home_pct: +(pH * 100).toFixed(1), p_draw_pct: +(pD * 100).toFixed(1), p_away_pct: +(pA * 100).toFixed(1),
-      p_le2_pct: +(pLe2 * 100).toFixed(1), p_ge3_pct: +(pGe3 * 100).toFixed(1),
+      p_le2_pct: +(pLe2 * 100).toFixed(1), p_ge3_pct: +(pGe3 * 100).toFixed(1), p_ge4_pct: pGe4Pct,
       p_btts_pct: +(pBtts * 100).toFixed(1), p_h_ge2_pct: +(pHge2 * 100).toFixed(1), p_a_ge2_pct: +(pAge2 * 100).toFixed(1),
       fair_ah: fairAh, fair_ou: fairOu,
       grid_5x5: grid5, grid_other_pct: +(Math.max(0, 1 - sum5) * 100).toFixed(2),
       goal_bins: goalBins, jc_ttg: jcTtg, goal_ci: { ci50: _ci(0.50), ci75: _ci(0.75) },
+      predictability, tail_bins: tailBins,
       rec3, top8: scores.slice(0, 8).map(x => ({ score: x.score, prob_pct: x.prob_pct })),
       underdog_floor: { who: favIsHome ? '客队' : '主队', u_lam: +uLam.toFixed(2), floor, anti_shutout_active: antiShutout },
       ah_ladder: ahLadder, ou_ladder: ouLadder,
-      score_engine_meta: meta, goal_guidance: [],
+      score_engine_meta: meta, goal_guidance: goalGuidance,
     };
+    return { po, mat, pH, pD, pA };
+  }
+
+  function _buildScoreProfile(lh, la, calcAh, ouLine, engine, rhoOpt) {
+    return _buildScoreProfileWithMat(lh, la, calcAh, ouLine, engine, rhoOpt).po;
   }
 
   function _fitLambdaFromAsian(ahLine, ahHw, ahAw, ouLine, ouOw, ouUw, engine) {
@@ -347,6 +403,245 @@
   async function _ensureKnn() {
     if (!_knnPromise) _knnPromise = _loadStaticJson('data/knn_compact.json');
     return _knnPromise;
+  }
+
+  function _weekdayZh(dateStr) {
+    const parts = String(dateStr || '').split('-').map(Number);
+    if (parts.length !== 3 || parts.some(x => !Number.isFinite(x))) return '';
+    const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    return WEEKDAY_ZH[dt.getUTCDay()] || '';
+  }
+
+  function _compute1x2Rps(pH, pD, pA, hg, ag) {
+    const s = Math.max(1e-9, pH + pD + pA);
+    const ph = pH / s, pd = pD / s;
+    const oH = hg > ag ? 1 : 0;
+    const oD = hg === ag ? 1 : 0;
+    const e1 = ph - oH;
+    const e2 = (ph + pd) - (oH + oD);
+    return +(0.5 * (e1 * e1 + e2 * e2)).toFixed(4);
+  }
+
+  function _expectedCalibrationError(pairs, nBins) {
+    const n = pairs.length;
+    if (!n) return null;
+    const bins = Math.max(2, nBins || 10);
+    const buckets = Array.from({ length: bins }, () => []);
+    for (const [p, y] of pairs) {
+      const idx = Math.min(bins - 1, Math.max(0, Math.floor(p * bins)));
+      buckets[idx].push([p, y]);
+    }
+    let ece = 0;
+    for (const b of buckets) {
+      if (!b.length) continue;
+      let sp = 0, sy = 0;
+      for (const [p, y] of b) { sp += p; sy += y; }
+      ece += (b.length / n) * Math.abs((sp / b.length) - (sy / b.length));
+    }
+    return +ece.toFixed(4);
+  }
+
+  function _evaluateHitJs(po, mat, pH, pD, pA, hg, ag) {
+    const g = hg + ag;
+    const scStr = `${hg}-${ag}`;
+    const gLbl = g < 7 ? `${g}球` : '7+球';
+    const rec3 = po.rec3 || [];
+    const rec3Scores = rec3.map(x => String(x.score || ''));
+    const rec3Probs = rec3.map(x => Number(x.prob_pct)).filter(Number.isFinite);
+    const top1Mass = rec3Probs.length ? +rec3Probs[0].toFixed(2) : null;
+    const top3Mass = rec3Probs.length ? +rec3Probs.reduce((a, b) => a + b, 0).toFixed(2) : null;
+    const jcTtg = po.jc_ttg || {};
+    const prim = Array.isArray(jcTtg.primary) ? jcTtg.primary : [];
+    const top3G = jcTtg.backup ? prim.concat([jcTtg.backup]) : prim;
+    const ttg3Mass = jcTtg.cover_pct != null ? +Number(jcTtg.cover_pct).toFixed(2) : null;
+    const ci75 = (po.goal_ci && po.goal_ci.ci75) || {};
+    const hitCi75 = (ci75.lo != null && ci75.hi != null) ? Boolean(g >= ci75.lo && (ci75.hi >= 7 || g <= ci75.hi)) : null;
+    const expG = po.expected_g != null ? Number(po.expected_g) : Number(po.Lam || 0);
+    const errG = +(expG - g).toFixed(2);
+    const exactP = (hg >= 0 && ag >= 0 && hg < mat.length && ag < mat[hg].length) ? mat[hg][ag] : 1e-12;
+    const scoreNll = +(-Math.log(Math.max(exactP, 1e-12))).toFixed(4);
+    const rps1x2 = _compute1x2Rps(pH, pD, pA, hg, ag);
+    const pOver25 = Math.max(0, Math.min(1, Number(po.p_ge3_pct || 0) / 100));
+    const actualOver25 = g >= 3 ? 1 : 0;
+    const over25Brier = +((pOver25 - actualOver25) ** 2).toFixed(4);
+    const predMeta = po.predictability || {};
+    const isHighTail = predMeta.level === 'high_variance' || (po.p_ge4_pct != null && Number(po.p_ge4_pct) >= 38.0);
+    return {
+      ft_score: scStr,
+      actual_goals: g,
+      actual_bin: gLbl,
+      err_g: errG,
+      hit_top1: Boolean(rec3Scores.length && scStr === rec3Scores[0]),
+      hit_top3: rec3Scores.includes(scStr),
+      hit_ttg2: prim.includes(gLbl),
+      hit_ttg3: top3G.includes(gLbl),
+      hit_ci75: hitCi75,
+      top1_mass_pct: top1Mass,
+      top3_mass_pct: top3Mass,
+      ttg3_mass_pct: ttg3Mass,
+      score_nll: scoreNll,
+      rps_1x2: rps1x2,
+      p_over25: +pOver25.toFixed(4),
+      actual_over25: actualOver25,
+      over25_brier: over25Brier,
+      is_high_tail: isHighTail,
+    };
+  }
+
+  function _summarizeHitsJs(records) {
+    const hits = records.map(r => r && r.hit_eval).filter(Boolean);
+    const nFin = hits.length;
+    if (!nFin) {
+      return {
+        n_total: records.length, n_finished: 0,
+        top1_pct: null, top3_pct: null, ttg2_pct: null, ttg3_pct: null,
+        ci75_pct: null, bias_g: null, mae_g: null,
+        top1_wilson_95: null, top3_wilson_95: null, ttg3_wilson_95: null,
+        top1_mass_pct: null, top3_mass_pct: null, ttg3_mass_pct: null,
+        score_nll: null, rps_1x2: null, over25_brier: null, over25_ece: null,
+        by_tail_regime: null,
+      };
+    }
+    const mean = (arr, digits) => arr.length ? +(arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(digits) : null;
+    const errs = hits.map(h => h.err_g).filter(Number.isFinite);
+    const ciVals = hits.map(h => h.hit_ci75).filter(v => v != null);
+    const top1Hits = hits.filter(h => h.hit_top1).length;
+    const top3Hits = hits.filter(h => h.hit_top3).length;
+    const ttg2Hits = hits.filter(h => h.hit_ttg2).length;
+    const ttg3Hits = hits.filter(h => h.hit_ttg3).length;
+    const subRegime = (sub) => {
+      const ns = sub.length;
+      if (!ns) return { n_finished: 0, top1_pct: null, top3_pct: null, ttg3_pct: null, score_nll: null, bias_g: null };
+      return {
+        n_finished: ns,
+        top1_pct: +(sub.filter(x => x.hit_top1).length / ns * 100).toFixed(1),
+        top3_pct: +(sub.filter(x => x.hit_top3).length / ns * 100).toFixed(1),
+        ttg3_pct: +(sub.filter(x => x.hit_ttg3).length / ns * 100).toFixed(1),
+        score_nll: mean(sub.map(x => x.score_nll).filter(Number.isFinite), 4),
+        bias_g: mean(sub.map(x => x.err_g).filter(Number.isFinite), 3),
+      };
+    };
+    const ecePairs = hits.filter(h => h.p_over25 != null && h.actual_over25 != null).map(h => [h.p_over25, h.actual_over25]);
+    return {
+      n_total: records.length,
+      n_finished: nFin,
+      top1_pct: +(top1Hits / nFin * 100).toFixed(1),
+      top3_pct: +(top3Hits / nFin * 100).toFixed(1),
+      ttg2_pct: +(ttg2Hits / nFin * 100).toFixed(1),
+      ttg3_pct: +(ttg3Hits / nFin * 100).toFixed(1),
+      ci75_pct: ciVals.length ? +(ciVals.filter(Boolean).length / ciVals.length * 100).toFixed(1) : null,
+      bias_g: mean(errs, 3),
+      mae_g: mean(errs.map(Math.abs), 3),
+      top1_wilson_95: _wilson95(top1Hits, nFin),
+      top3_wilson_95: _wilson95(top3Hits, nFin),
+      ttg3_wilson_95: _wilson95(ttg3Hits, nFin),
+      top1_mass_pct: mean(hits.map(h => h.top1_mass_pct).filter(Number.isFinite), 1),
+      top3_mass_pct: mean(hits.map(h => h.top3_mass_pct).filter(Number.isFinite), 1),
+      ttg3_mass_pct: mean(hits.map(h => h.ttg3_mass_pct).filter(Number.isFinite), 1),
+      score_nll: mean(hits.map(h => h.score_nll).filter(Number.isFinite), 4),
+      rps_1x2: mean(hits.map(h => h.rps_1x2).filter(Number.isFinite), 4),
+      over25_brier: mean(hits.map(h => h.over25_brier).filter(Number.isFinite), 4),
+      over25_ece: _expectedCalibrationError(ecePairs, 10),
+      by_tail_regime: {
+        normal: subRegime(hits.filter(h => !h.is_high_tail)),
+        high_tail: subRegime(hits.filter(h => h.is_high_tail)),
+      },
+    };
+  }
+
+  async function _ensureKnnByDate() {
+    if (_knnByDateCache) return _knnByDateCache;
+    const raw = await _ensureKnn();
+    const lgs = raw.lgs || [];
+    const rows = raw.rows || [];
+    const byDate = new Map();
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const ko = String(r[1] || '');
+      if (ko.length < 10) continue;
+      const ds = ko.slice(0, 10);
+      let bucket = byDate.get(ds);
+      if (!bucket) { bucket = []; byDate.set(ds, bucket); }
+      bucket.push(r);
+    }
+    _knnByDateCache = { lgs, byDate };
+    return _knnByDateCache;
+  }
+
+  async function _buildDayFromKnn(dateStr, engine) {
+    const ds = String(dateStr || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return null;
+    const eng = engine === 'classic_dc' ? 'classic_dc' : 'com_biv';
+    const cacheKey = `${ds}::${eng}`;
+    if (_knnDayCache.has(cacheKey)) return _knnDayCache.get(cacheKey);
+    const { lgs, byDate } = await _ensureKnnByDate();
+    const dayRows = byDate.get(ds);
+    if (!dayRows || !dayRows.length) return null;
+    const sorted = [...dayRows].sort((a, b) => {
+      const c1 = String(a[1] || '').localeCompare(String(b[1] || ''));
+      return c1 !== 0 ? c1 : String(a[0] || '').localeCompare(String(b[0] || ''));
+    });
+    const matches = [];
+    for (const r of sorted) {
+      // 格式: [mid, ko, lg_i, h, a, lh100, la100, ah4, ou4, hg, ag]
+      const mid = String(r[0] || '');
+      const ko = String(r[1] || '');
+      const league = lgs[r[2]] || '';
+      const home = String(r[3] || '主队');
+      const away = String(r[4] || '客队');
+      const lh = Math.max(0.06, Number(r[5] || 130) / 100);
+      const la = Math.max(0.06, Number(r[6] || 130) / 100);
+      const ahLine = r[7] != null ? Number(r[7]) / 4 : null;
+      const ouLine = r[8] != null ? Number(r[8]) / 4 : null;
+      const hasScore = r[9] != null && r[10] != null;
+      const hg = hasScore ? Number(r[9]) : null;
+      const ag = hasScore ? Number(r[10]) : null;
+      const ftScore = hasScore ? `${hg}-${ag}` : '';
+      const built = _buildScoreProfileWithMat(lh, la, ahLine, ouLine, eng, -0.08);
+      const po = built.po;
+      const hitEval = hasScore ? _evaluateHitJs(po, built.mat, built.pH, built.pD, built.pA, hg, ag) : null;
+      matches.push({
+        mid,
+        model_mode: '纯亚洲尖端历史归档',
+        ft_score: ftScore,
+        saved_at: '赛前PIT归档',
+        meta: { cp_no: mid || '历史归档', mid, league, kickoff: ko, home, away },
+        latest_ts: '赛前PIT归档',
+        gate: { status: 'PASS', violations: [], soft_warnings: [], fit: {} },
+        consistency: { structure: '纯亚洲尖端全年历史归档（浏览器即时重建）' },
+        eu: null, ah: null, ou: null,
+        poisson: po,
+        dLam: 0, dDelta: 0,
+        core_books: [], betfair: null, swings: { asia: [], ou: [] },
+        alerts: [], v534_picks: [],
+        hit_eval: hitEval,
+        compact_text: `${home} vs ${away} (${league}) | λH=${po.lh} λA=${po.la} Λ=${po.expected_g} | 3席波胆: ${po.rec3.map(x => `${x.score}(${x.prob_pct}%)`).join('/')} | 竞彩总球: ${po.jc_ttg.text}${ftScore ? ` | 完场 ${ftScore}` : ''}`,
+      });
+    }
+    const wd = _weekdayZh(ds);
+    const nFin = matches.filter(m => Boolean(m.hit_eval)).length;
+    const res = {
+      dir: `day://${ds}`,
+      dir_name: `${ds} (${wd}) 历史尖端归档波胆`,
+      date: ds,
+      weekday: wd,
+      mode: 'daily_all',
+      sources_used: ['历史尖端归档(浏览器重建)'],
+      n_total: matches.length,
+      n_finished: nFin,
+      n_upcoming: matches.length - nFin,
+      n_pass: matches.length,
+      n_warn: 0,
+      n_v534: 0,
+      hit_summary: _summarizeHitsJs(matches),
+      matches,
+    };
+    if (_knnDayCache.size >= 24) {
+      const oldestKey = _knnDayCache.keys().next().value;
+      if (oldestKey !== undefined) _knnDayCache.delete(oldestKey);
+    }
+    _knnDayCache.set(cacheKey, res);
+    return res;
   }
 
   async function _handleSimilar(params) {
@@ -489,11 +784,20 @@
       if (ep === 'days') return _jsonResp(await _loadStaticJson('data/days.json', { force: forceReload }));
       if (ep === 'day') {
         const ds = params.get('date') || '';
+        const eng = params.get('engine') || 'com_biv';
         try {
-          return _jsonResp(await _loadStaticJson(`data/days/${ds}.json`, { force: forceReload }));
+          const prebuilt = await _loadStaticJson(`data/days/${ds}.json`, { force: forceReload });
+          if (prebuilt && Number(prebuilt.n_total || 0) > 0) {
+            return _jsonResp(prebuilt);
+          }
         } catch (_e) {
-          return _jsonResp({ date: ds, weekday: '', mode: 'daily_all', dir_name: ds, n_total: 0, n_finished: 0, n_upcoming: 0, n_pass: 0, sources_used: [], hit_summary: { n_total: 0, n_finished: 0 }, matches: [] });
+          // 超过近期预导出窗口（>30 天）时回退至浏览器端全年归档即时重建
         }
+        try {
+          const rebuilt = await _buildDayFromKnn(ds, eng);
+          if (rebuilt) return _jsonResp(rebuilt);
+        } catch (_e2) {}
+        return _jsonResp({ date: ds, weekday: _weekdayZh(ds), mode: 'daily_all', dir_name: ds, n_total: 0, n_finished: 0, n_upcoming: 0, n_pass: 0, sources_used: [], hit_summary: { n_total: 0, n_finished: 0 }, matches: [] });
       }
       if (ep === 'league_calibration') {
         const eng = params.get('engine') === 'classic_dc' ? 'classic_dc' : 'com_biv';
