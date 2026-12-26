@@ -411,7 +411,13 @@ if($('#engineSelect')){
     }
     if(!$('#tab-v534').classList.contains('hidden')) loadV534();
     if(!$('#tab-hist').classList.contains('hidden')) loadHistory();
-    toast('已切换内核：' + (state.engine === 'com_biv' ? 'COM-Poisson+双变量 (7年校准)' : '经典 Dixon-Coles (-0.08)'));
+    const engNames = {
+      com_biv_k3t: '条件 COM-Biv K3T (默认)',
+      com_biv_k5: '条件 COM-Biv K5 (对照)',
+      com_biv: '旧基准 K0 (固定ν=1.08)',
+      classic_dc: '经典 Dixon-Coles (-0.08)',
+    };
+    toast('已切换内核：' + (engNames[state.engine] || state.engine));
   };
 }
 
@@ -1289,7 +1295,7 @@ async function loadHistory(){
       $('#snapMatchBody').innerHTML = '<tr><td colspan="8" class="muted">暂无每日波胆记录</td></tr>';
       return;
     }
-    if(!state.activeSnapDate || !days.some(d => d.date === state.activeSnapDate)){
+    if(!state.activeSnapDate){
       const firstFin = days.find(d => !d.is_future && d.count > 0);
       state.activeSnapDate = (firstFin || days[0]).date;
     }
@@ -1379,7 +1385,8 @@ window.selectSnapDate = async function(dateStr){
     state.snapCache[dateStr] = data;
     const hs = data.hit_summary || {};
     const srcs = (data.sources_used && data.sources_used.length) ? ` · 来源 ${data.sources_used.join('+')}` : '';
-    $('#snapMetaTxt').textContent = `${data.date} (${data.weekday || ''}) · 不区分赛池 共 ${data.n_total} 场（已完场 ${hs.n_finished || 0} 场）${srcs}`;
+    const engShort = { com_biv_k3t: 'K3T(默认)', com_biv_k5: 'K5(对照)', com_biv: '旧K0', classic_dc: '经典DC' }[state.engine] || state.engine;
+    $('#snapMetaTxt').textContent = `${data.date} (${data.weekday || ''}) · 内核 ${engShort} · 不区分赛池 共 ${data.n_total} 场（已完场 ${hs.n_finished || 0} 场）${srcs}`;
     const top3CiTxt = (Array.isArray(hs.top3_wilson_95) && hs.top3_wilson_95.length === 2)
       ? `95%CI [${hs.top3_wilson_95[0]}%, ${hs.top3_wilson_95[1]}%]`
       : '基准理论约 12.7% / 33.0%';

@@ -8,6 +8,7 @@
   let _knnPromise = null;
   let _knnByDateCache = null;
   const _knnDayCache = new Map();
+  const _rescoreDayCache = new Map();
   const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
   function _jsonResp(obj, status) {
@@ -396,9 +397,12 @@
       lh: +lh.toFixed(3), la: +la.toFixed(3), Lam: +(lh + la).toFixed(3),
       expected_g: +expG.toFixed(3), delta: +(lh - la).toFixed(3), dispersion: +disp.toFixed(3),
       p_home_pct: +(pH * 100).toFixed(1), p_draw_pct: +(pD * 100).toFixed(1), p_away_pct: +(pA * 100).toFixed(1),
+      ph_pct: +(pH * 100).toFixed(2), pd_pct: +(pD * 100).toFixed(2), pa_pct: +(pA * 100).toFixed(2),
       p_le2_pct: +(pLe2 * 100).toFixed(1), p_ge3_pct: +(pGe3 * 100).toFixed(1), p_ge4_pct: pGe4Pct,
       p_btts_pct: +(pBtts * 100).toFixed(1), p_h_ge2_pct: +(pHge2 * 100).toFixed(1), p_a_ge2_pct: +(pAge2 * 100).toFixed(1),
       fair_ah: fairAh, fair_ou: fairOu,
+      calc_ah: (calcAh != null && Number.isFinite(Number(calcAh))) ? +Number(calcAh).toFixed(3) : null,
+      anchor_fallback: Boolean(anchorFallback),
       grid_5x5: grid5, grid_other_pct: +(Math.max(0, 1 - sum5) * 100).toFixed(2),
       goal_bins: goalBins, jc_ttg: jcTtg, goal_ci: { ci50: _ci(0.50), ci75: _ci(0.75) },
       predictability, tail_bins: tailBins,
@@ -498,7 +502,7 @@
     return +ece.toFixed(4);
   }
 
-  function _evaluateHitJs(po, mat, pH, pD, pA, hg, ag) {
+  function _evaluateHitJs(po, mat, pH, pD, pA, hg, ag, origHit, rec) {
     const g = hg + ag;
     const scStr = `${hg}-${ag}`;
     const gLbl = g < 7 ? `${g}球` : '7+球';
@@ -517,12 +521,22 @@
     const errG = +(expG - g).toFixed(2);
     const exactP = (hg >= 0 && ag >= 0 && hg < mat.length && ag < mat[hg].length) ? mat[hg][ag] : 1e-12;
     const scoreNll = +(-Math.log(Math.max(exactP, 1e-12))).toFixed(4);
+    const probs8 = [0, 0, 0, 0, 0, 0, 0, 0];
+    for (let h = 0; h < mat.length; h++) {
+      for (let a = 0; a < mat[h].length; a++) {
+        probs8[Math.min(h + a, 7)] += mat[h][a];
+      }
+    }
+    const ttgNll = +(-Math.log(Math.max(probs8[Math.min(g, 7)], 1e-12))).toFixed(4);
     const rps1x2 = _compute1x2Rps(pH, pD, pA, hg, ag);
-    const pOver25 = Math.max(0, Math.min(1, Number(po.p_ge3_pct || 0) / 100));
+    const pOver25 = Math.max(0, Math.min(1, probs8[3] + probs8[4] + probs8[5] + probs8[6] + probs8[7]));
     const actualOver25 = g >= 3 ? 1 : 0;
     const over25Brier = +((pOver25 - actualOver25) ** 2).toFixed(4);
     const predMeta = po.predictability || {};
     const isHighTail = predMeta.level === 'high_variance' || (po.p_ge4_pct != null && Number(po.p_ge4_pct) >= 38.0);
+    let pitPrematch = true;
+    if (origHit && origHit.pit_prematch === false) pitPrematch = false;
+    else if (rec && rec.pit_prematch === false) pitPrematch = false;
     return {
       ft_score: scStr,
       actual_goals: g,
@@ -537,25 +551,30 @@
       top3_mass_pct: top3Mass,
       ttg3_mass_pct: ttg3Mass,
       score_nll: scoreNll,
+      ttg_nll: ttgNll,
       rps_1x2: rps1x2,
       p_over25: +pOver25.toFixed(4),
       actual_over25: actualOver25,
       over25_brier: over25Brier,
       is_high_tail: isHighTail,
+      pit_prematch: pitPrematch,
     };
   }
 
   function _summarizeHitsJs(records) {
-    const hits = records.map(r => r && r.hit_eval).filter(Boolean);
+    const allHits = records.map(r => r && r.hit_eval).filter(Boolean);
+    const nPostKoExcl = allHits.filter(h => h.pit_prematch === false).length;
+    const hits = allHits.filter(h => h.pit_prematch !== false);
     const nFin = hits.length;
     if (!nFin) {
       return {
         n_total: records.length, n_finished: 0,
+        n_post_ko_excluded: nPostKoExcl, n_finished_post_ko: nPostKoExcl,
         top1_pct: null, top3_pct: null, ttg2_pct: null, ttg3_pct: null,
         ci75_pct: null, bias_g: null, mae_g: null,
         top1_wilson_95: null, top3_wilson_95: null, ttg3_wilson_95: null,
         top1_mass_pct: null, top3_mass_pct: null, ttg3_mass_pct: null,
-        score_nll: null, rps_1x2: null, over25_brier: null, over25_ece: null,
+        score_nll: null, ttg_nll: null, rps_1x2: null, over25_brier: null, over25_ece: null,
         by_tail_regime: null,
       };
     }
@@ -568,13 +587,14 @@
     const ttg3Hits = hits.filter(h => h.hit_ttg3).length;
     const subRegime = (sub) => {
       const ns = sub.length;
-      if (!ns) return { n_finished: 0, top1_pct: null, top3_pct: null, ttg3_pct: null, score_nll: null, bias_g: null };
+      if (!ns) return { n_finished: 0, top1_pct: null, top3_pct: null, ttg3_pct: null, score_nll: null, ttg_nll: null, bias_g: null };
       return {
         n_finished: ns,
         top1_pct: +(sub.filter(x => x.hit_top1).length / ns * 100).toFixed(1),
         top3_pct: +(sub.filter(x => x.hit_top3).length / ns * 100).toFixed(1),
         ttg3_pct: +(sub.filter(x => x.hit_ttg3).length / ns * 100).toFixed(1),
         score_nll: mean(sub.map(x => x.score_nll).filter(Number.isFinite), 4),
+        ttg_nll: mean(sub.map(x => x.ttg_nll).filter(Number.isFinite), 4),
         bias_g: mean(sub.map(x => x.err_g).filter(Number.isFinite), 3),
       };
     };
@@ -582,6 +602,8 @@
     return {
       n_total: records.length,
       n_finished: nFin,
+      n_post_ko_excluded: nPostKoExcl,
+      n_finished_post_ko: nPostKoExcl,
       top1_pct: +(top1Hits / nFin * 100).toFixed(1),
       top3_pct: +(top3Hits / nFin * 100).toFixed(1),
       ttg2_pct: +(ttg2Hits / nFin * 100).toFixed(1),
@@ -596,6 +618,7 @@
       top3_mass_pct: mean(hits.map(h => h.top3_mass_pct).filter(Number.isFinite), 1),
       ttg3_mass_pct: mean(hits.map(h => h.ttg3_mass_pct).filter(Number.isFinite), 1),
       score_nll: mean(hits.map(h => h.score_nll).filter(Number.isFinite), 4),
+      ttg_nll: mean(hits.map(h => h.ttg_nll).filter(Number.isFinite), 4),
       rps_1x2: mean(hits.map(h => h.rps_1x2).filter(Number.isFinite), 4),
       over25_brier: mean(hits.map(h => h.over25_brier).filter(Number.isFinite), 4),
       over25_ece: _expectedCalibrationError(ecePairs, 10),
@@ -604,6 +627,62 @@
         high_tail: subRegime(hits.filter(h => h.is_high_tail)),
       },
     };
+  }
+
+  function _parseFtScoreJs(s) {
+    const m = String(s || '').trim().match(/^(\d+)\s*[-:]\s*(\d+)$/);
+    return m ? [Number(m[1]), Number(m[2])] : null;
+  }
+
+  function _rescoreDayPayload(prebuilt, engine) {
+    if (!prebuilt || !Array.isArray(prebuilt.matches) || !prebuilt.matches.length) return prebuilt;
+    const eng = _normEngine(engine);
+    const matches = prebuilt.matches;
+    const allMatchEng = matches.every(m => {
+      const em = m && m.poisson && m.poisson.score_engine_meta && m.poisson.score_engine_meta.engine;
+      return em === eng;
+    });
+    if (allMatchEng) return prebuilt;
+    const cacheKey = `${prebuilt.date || ''}::${eng}::${matches.length}::${prebuilt.n_finished || 0}::${prebuilt.updated_at || ''}`;
+    if (_rescoreDayCache.has(cacheKey)) return _rescoreDayCache.get(cacheKey);
+    const outMatches = matches.map(m => {
+      if (!m || !m.poisson || m.poisson.lh == null || m.poisson.la == null) return m;
+      const oldPo = m.poisson;
+      const lh = Math.max(0.06, Number(oldPo.lh));
+      const la = Math.max(0.06, Number(oldPo.la));
+      const ahRaw = oldPo.calc_ah != null ? oldPo.calc_ah
+        : (m.ah && m.ah.calc_ll != null ? m.ah.calc_ll
+        : (m.ah && m.ah.ll != null ? m.ah.ll : null));
+      const calcAh = (ahRaw != null && Number.isFinite(Number(ahRaw))) ? Number(ahRaw) : null;
+      const ouRaw = (m.ou && m.ou.ll != null) ? m.ou.ll : null;
+      const ouLine = (ouRaw != null && Number.isFinite(Number(ouRaw))) ? Number(ouRaw) : null;
+      const isFb = Boolean(
+        m.anchor_fallback
+        || oldPo.anchor_fallback
+        || (oldPo.score_engine_meta && oldPo.score_engine_meta.anchor_fallback)
+        || String(m.model_mode || '').includes('次级低返还')
+      );
+      const built = _buildScoreProfileWithMat(lh, la, calcAh, ouLine, eng, -0.08, isFb);
+      const newPo = Object.assign({}, built.po);
+      if (oldPo.ttg_compare !== undefined) newPo.ttg_compare = oldPo.ttg_compare;
+      if (oldPo.ladder_compare !== undefined) newPo.ladder_compare = oldPo.ladder_compare;
+      let newHit = m.hit_eval || null;
+      const ft = _parseFtScoreJs(m.ft_score);
+      if (ft) {
+        newHit = _evaluateHitJs(newPo, built.mat, built.pH, built.pD, built.pA, ft[0], ft[1], m.hit_eval, m);
+      }
+      return Object.assign({}, m, { poisson: newPo, hit_eval: newHit });
+    });
+    const res = Object.assign({}, prebuilt, {
+      matches: outMatches,
+      hit_summary: _summarizeHitsJs(outMatches),
+    });
+    if (_rescoreDayCache.size >= 24) {
+      const oldestKey = _rescoreDayCache.keys().next().value;
+      if (oldestKey !== undefined) _rescoreDayCache.delete(oldestKey);
+    }
+    _rescoreDayCache.set(cacheKey, res);
+    return res;
   }
 
   async function _ensureKnnByDate() {
@@ -842,31 +921,18 @@
       if (ep === 'day') {
         const ds = params.get('date') || '';
         const eng = _normEngine(params.get('engine') || 'com_biv_k3t');
-        if (eng === 'com_biv_k3t') {
-          try {
-            const prebuilt = await _loadStaticJson(`data/days/${ds}.json`, { force: forceReload });
-            if (prebuilt && Number(prebuilt.n_total || 0) > 0) {
-              return _jsonResp(prebuilt);
-            }
-          } catch (_e) {
-            // 超过近期预导出窗口（>30 天）时回退至浏览器端全年归档即时重建
+        try {
+          const prebuilt = await _loadStaticJson(`data/days/${ds}.json`, { force: forceReload });
+          if (prebuilt && Number(prebuilt.n_total || 0) > 0) {
+            return _jsonResp(_rescoreDayPayload(prebuilt, eng));
           }
-          try {
-            const rebuilt = await _buildDayFromKnn(ds, eng);
-            if (rebuilt) return _jsonResp(rebuilt);
-          } catch (_e2) {}
-        } else {
-          try {
-            const rebuilt = await _buildDayFromKnn(ds, eng);
-            if (rebuilt) return _jsonResp(rebuilt);
-          } catch (_e2) {}
-          try {
-            const prebuilt = await _loadStaticJson(`data/days/${ds}.json`, { force: forceReload });
-            if (prebuilt && Number(prebuilt.n_total || 0) > 0) {
-              return _jsonResp(prebuilt);
-            }
-          } catch (_e) {}
+        } catch (_e) {
+          // 超过近期预导出窗口（>30 天）时回退至浏览器端全年归档即时重建
         }
+        try {
+          const rebuilt = await _buildDayFromKnn(ds, eng);
+          if (rebuilt) return _jsonResp(rebuilt);
+        } catch (_e2) {}
         return _jsonResp({ date: ds, weekday: _weekdayZh(ds), mode: 'daily_all', dir_name: ds, n_total: 0, n_finished: 0, n_upcoming: 0, n_pass: 0, sources_used: [], hit_summary: { n_total: 0, n_finished: 0 }, matches: [] });
       }
       if (ep === 'league_calibration') {
