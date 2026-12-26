@@ -2,7 +2,8 @@ name: Sync Static Mirror & Deploy Pages
 
 on:
   schedule:
-    - cron: '15 * * * *'
+    # 兜底每小时同步（主链路由 fq-test 抓盘后直接推送；避开 :00/:15/:30/:45 拥堵高峰）
+    - cron: '37 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -50,7 +51,10 @@ jobs:
           git add -A
           if ! git diff --cached --quiet; then
             git commit -m "sync static panel $(date -u +'%Y-%m-%d %H:%M UTC')"
-            git push
+            if ! git push; then
+              git pull --rebase -X theirs origin main
+              git push
+            fi
           else
             echo "No changes to commit."
           fi
