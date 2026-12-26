@@ -96,11 +96,17 @@
     return out;
   }
 
-  function _buildMatrix(lh, la, engine, rhoOpt) {
-    const MAXG = 10;
-    const eng = (engine === 'classic_dc') ? 'classic_dc' : 'com_biv';
-    const mat = Array.from({ length: MAXG + 1 }, () => new Array(MAXG + 1).fill(0));
+  function _normEngine(engine) {
+    const e = String(engine || 'com_biv_k3t').trim().toLowerCase();
+    return (e === 'classic_dc' || e === 'com_biv_k5' || e === 'com_biv_k3t' || e === 'com_biv') ? e : 'com_biv_k3t';
+  }
+
+  function _buildMatrix(lh, la, engine, rhoOpt, calcAh, anchorFallback) {
+    const eng = _normEngine(engine);
+    const isShadow = (eng === 'com_biv_k5' || eng === 'com_biv_k3t');
+    const MAXG = isShadow ? 17 : 10;
     if (eng === 'classic_dc') {
+      const mat = Array.from({ length: MAXG + 1 }, () => new Array(MAXG + 1).fill(0));
       const rho = (rhoOpt != null && Number.isFinite(Number(rhoOpt))) ? Number(rhoOpt) : -0.08;
       const ph = _poisPmf(lh, MAXG), pa = _poisPmf(la, MAXG);
       let s = 0;
@@ -119,32 +125,79 @@
       for (let h = 0; h <= MAXG; h++) for (let a = 0; a <= MAXG; a++) mat[h][a] /= (s || 1);
       return { mat, meta: { engine: 'classic_dc', rho } };
     }
-    const nu = 1.08, lam3 = Math.min(0.04, 0.35 * Math.min(lh, la)), rho = -0.02, cb = 0.06;
-    const ph = _comPmf(Math.max(0.05, lh - lam3), nu, MAXG);
-    const pa = _comPmf(Math.max(0.05, la - lam3), nu, MAXG);
-    const p3 = _poisPmf(lam3, MAXG);
-    for (let x = 0; x <= MAXG; x++) {
-      for (let y = 0; y <= MAXG; y++) {
-        const base = ph[x] * pa[y];
-        if (base <= 1e-14) continue;
-        for (let z = 0; z <= MAXG; z++) {
-          const h = x + z, a = y + z;
-          if (h > MAXG || a > MAXG) break;
-          mat[h][a] += base * p3[z];
+    const isFb = Boolean(anchorFallback);
+    let nu = 1.08;
+    if (isShadow) {
+      let nuRaw = 1.0868 - 0.0738 * ((lh + la) - 2.7);
+      if (eng === 'com_biv_k3t' && isFb) nuRaw -= 0.16;
+      nu = Math.min(1.25, Math.max(0.72, nuRaw));
+    }
+    let drawTheta = 0.0;
+    if (isShadow && calcAh != null && Number.isFinite(Number(calcAh))) {
+      const zAh = Math.tanh((Math.abs(Number(calcAh)) - 0.875) / 0.5);
+      drawTheta = Math.max(-0.15, Math.min(0.15, 0.0004 - 0.0645 * zAh));
+    }
+    const rho = -0.02, cb = 0.06;
+    function _once(lhC, laC) {
+      const mat = Array.from({ length: MAXG + 1 }, () => new Array(MAXG + 1).fill(0));
+      const lam3 = Math.min(0.04, 0.45 * Math.min(lhC, laC));
+      const ph = _comPmf(Math.max(0.02, lhC - lam3), nu, MAXG);
+      const pa = _comPmf(Math.max(0.02, laC - lam3), nu, MAXG);
+      const p3 = _poisPmf(lam3, Math.min(5, MAXG));
+      for (let x = 0; x <= MAXG; x++) {
+        for (let y = 0; y <= MAXG; y++) {
+          const base = ph[x] * pa[y];
+          if (base <= 1e-14) continue;
+          for (let z = 0; z < p3.length; z++) {
+            const h = x + z, a = y + z;
+            if (h > MAXG || a > MAXG) break;
+            mat[h][a] += base * p3[z];
+          }
         }
       }
+      mat[0][0] *= Math.max(0.05, 1.0 - lhC * laC * rho);
+      mat[0][1] *= Math.max(0.05, 1.0 + lhC * rho);
+      mat[1][0] *= Math.max(0.05, 1.0 + laC * rho);
+      mat[1][1] *= Math.max(0.05, 1.0 - rho);
+      const d20 = mat[2][0] * cb, d02 = mat[0][2] * cb;
+      mat[2][0] -= d20; mat[2][1] += d20 * 0.70; mat[2][2] += d20 * 0.30;
+      mat[0][2] -= d02; mat[1][2] += d02 * 0.70; mat[2][2] += d02 * 0.30;
+      if (Math.abs(drawTheta) > 1e-9) {
+        const fac = Math.exp(drawTheta);
+        for (let k = 0; k <= MAXG; k++) mat[k][k] *= fac;
+      }
+      let s = 0;
+      for (let h = 0; h <= MAXG; h++) for (let a = 0; a <= MAXG; a++) s += mat[h][a];
+      for (let h = 0; h <= MAXG; h++) for (let a = 0; a <= MAXG; a++) mat[h][a] /= (s || 1);
+      return { mat, lam3 };
     }
-    mat[0][0] *= Math.max(0, 1.0 - lh * la * rho);
-    mat[0][1] *= Math.max(0, 1.0 + lh * rho);
-    mat[1][0] *= Math.max(0, 1.0 + la * rho);
-    mat[1][1] *= Math.max(0, 1.0 - rho);
-    const d20 = mat[2][0] * cb, d02 = mat[0][2] * cb;
-    mat[2][0] -= d20; mat[2][1] += d20;
-    mat[0][2] -= d02; mat[1][2] += d02;
-    let s = 0;
-    for (let h = 0; h <= MAXG; h++) for (let a = 0; a <= MAXG; a++) s += mat[h][a];
-    for (let h = 0; h <= MAXG; h++) for (let a = 0; a <= MAXG; a++) mat[h][a] /= (s || 1);
-    return { mat, meta: { engine: 'com_biv', nu, lam3, rho, comeback: cb } };
+    if (!isShadow) {
+      const r0 = _once(lh, la);
+      return { mat: r0.mat, meta: { engine: 'com_biv', nu, lam3: +r0.lam3.toFixed(4), rho, comeback: cb, draw_theta: 0 } };
+    }
+    let lhC = lh, laC = la;
+    let cur = _once(lhC, laC);
+    for (let it = 0; it < 9; it++) {
+      let eh = 0, ea = 0;
+      for (let h = 0; h <= MAXG; h++) {
+        for (let a = 0; a <= MAXG; a++) {
+          eh += h * cur.mat[h][a];
+          ea += a * cur.mat[h][a];
+        }
+      }
+      const dh = lh - eh, da = la - ea;
+      if (Math.max(Math.abs(dh), Math.abs(da)) <= 5e-5) break;
+      lhC = Math.min(9.5, Math.max(0.03, lhC + Math.max(-0.35, Math.min(0.35, dh))));
+      laC = Math.min(9.5, Math.max(0.03, laC + Math.max(-0.35, Math.min(0.35, da))));
+      cur = _once(lhC, laC);
+    }
+    return {
+      mat: cur.mat,
+      meta: {
+        engine: eng, nu: +nu.toFixed(4), lam3: +cur.lam3.toFixed(4), rho, comeback: cb,
+        draw_theta: +drawTheta.toFixed(4), anchor_fallback: isFb, mean_aligned: true,
+      },
+    };
   }
 
   function _ahStats(mat, line) {
@@ -205,8 +258,8 @@
     return (n > 0 ? '+' : '') + n.toFixed(2);
   }
 
-  function _buildScoreProfileWithMat(lh, la, calcAh, ouLine, engine, rhoOpt) {
-    const { mat, meta } = _buildMatrix(lh, la, engine, rhoOpt);
+  function _buildScoreProfileWithMat(lh, la, calcAh, ouLine, engine, rhoOpt, anchorFallback) {
+    const { mat, meta } = _buildMatrix(lh, la, engine, rhoOpt, calcAh, anchorFallback);
     const MAXG = mat.length - 1;
     let pH = 0, pD = 0, pA = 0, pBtts = 0, pLe2 = 0, pGe3 = 0, pHge2 = 0, pAge2 = 0, expG = 0, expG2 = 0;
     const goalBinsP = new Array(8).fill(0);
@@ -317,7 +370,11 @@
       const htTxt = highTailLabels.length ? (' · 厚尾必含 ' + highTailLabels.join('/')) : '';
       goalGuidance.push(`⚠ 高离散厚尾场（≥4球 ${pGe4Pct.toFixed(1)}% · 3席波胆仅覆 ${top3CoverPct.toFixed(1)}% · 50%覆盖需 ${n50Scores} 席${htTxt}）：单点波胆命中率天然偏低，宜侧重宽总球区间/尾档`);
     }
-    if (meta.engine === 'com_biv' && (expG >= 3.0 || (calcAh != null && Math.abs(calcAh) >= 1.25))) {
+    if (meta.engine === 'com_biv_k3t' || meta.engine === 'com_biv_k5') {
+      const fbNote = (meta.engine === 'com_biv_k3t' && meta.anchor_fallback) ? ' · 低返还兜底截距生效' : '';
+      const kTag = meta.engine === 'com_biv_k3t' ? 'K3T 默认核' : 'K5 对照核';
+      goalGuidance.push(`条件 COM-Biv ${kTag}（ν=${meta.nu.toFixed(3)}, θ=${(meta.draw_theta || 0) >= 0 ? '+' : ''}${(meta.draw_theta || 0).toFixed(3)}, 双均值对齐${fbNote}）：总球离散比 ${disp.toFixed(2)}，动态校准高球厚尾与平局结构`);
+    } else if (meta.engine === 'com_biv' && (expG >= 3.0 || (calcAh != null && Math.abs(calcAh) >= 1.25))) {
       goalGuidance.push(`欠离散领先收力生效（ν=${meta.nu.toFixed(2)}, λ3=${meta.lam3.toFixed(2)}）：总球离散比 ${disp.toFixed(2)}，已压低 6/7+ 超大比分虚高尾概率`);
     }
     // 公平主盘
@@ -571,7 +628,7 @@
   async function _buildDayFromKnn(dateStr, engine) {
     const ds = String(dateStr || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return null;
-    const eng = engine === 'classic_dc' ? 'classic_dc' : 'com_biv';
+    const eng = _normEngine(engine);
     const cacheKey = `${ds}::${eng}`;
     if (_knnDayCache.has(cacheKey)) return _knnDayCache.get(cacheKey);
     const { lgs, byDate } = await _ensureKnnByDate();
@@ -655,7 +712,7 @@
     const exMid = (params.get('mid') || '').trim();
     const ahS = (params.get('ah') || '').trim();
     const ahLine = ahS !== '' ? Number(ahS) : null;
-    const eng = (params.get('engine') || 'com_biv').trim();
+    const eng = _normEngine(params.get('engine') || 'com_biv_k3t');
 
     const raw = await _ensureKnn();
     const lgs = raw.lgs || [];
@@ -745,7 +802,7 @@
     const home = String(payload.home || '主队').trim() || '主队';
     const away = String(payload.away || '客队').trim() || '客队';
     const league = String(payload.league || '').trim();
-    const eng = String(payload.score_engine || 'com_biv');
+    const eng = _normEngine(payload.score_engine || 'com_biv_k3t');
     const rho = payload.rho !== '' && payload.rho != null ? Number(payload.rho) : -0.08;
     const lAh = _parseNumList(payload.live_ah), lOu = _parseNumList(payload.live_ou);
     const xgH = Number(payload.xg_home), xgA = Number(payload.xg_away);
@@ -784,24 +841,41 @@
       if (ep === 'days') return _jsonResp(await _loadStaticJson('data/days.json', { force: forceReload }));
       if (ep === 'day') {
         const ds = params.get('date') || '';
-        const eng = params.get('engine') || 'com_biv';
-        try {
-          const prebuilt = await _loadStaticJson(`data/days/${ds}.json`, { force: forceReload });
-          if (prebuilt && Number(prebuilt.n_total || 0) > 0) {
-            return _jsonResp(prebuilt);
+        const eng = _normEngine(params.get('engine') || 'com_biv_k3t');
+        if (eng === 'com_biv_k3t') {
+          try {
+            const prebuilt = await _loadStaticJson(`data/days/${ds}.json`, { force: forceReload });
+            if (prebuilt && Number(prebuilt.n_total || 0) > 0) {
+              return _jsonResp(prebuilt);
+            }
+          } catch (_e) {
+            // 超过近期预导出窗口（>30 天）时回退至浏览器端全年归档即时重建
           }
-        } catch (_e) {
-          // 超过近期预导出窗口（>30 天）时回退至浏览器端全年归档即时重建
+          try {
+            const rebuilt = await _buildDayFromKnn(ds, eng);
+            if (rebuilt) return _jsonResp(rebuilt);
+          } catch (_e2) {}
+        } else {
+          try {
+            const rebuilt = await _buildDayFromKnn(ds, eng);
+            if (rebuilt) return _jsonResp(rebuilt);
+          } catch (_e2) {}
+          try {
+            const prebuilt = await _loadStaticJson(`data/days/${ds}.json`, { force: forceReload });
+            if (prebuilt && Number(prebuilt.n_total || 0) > 0) {
+              return _jsonResp(prebuilt);
+            }
+          } catch (_e) {}
         }
-        try {
-          const rebuilt = await _buildDayFromKnn(ds, eng);
-          if (rebuilt) return _jsonResp(rebuilt);
-        } catch (_e2) {}
         return _jsonResp({ date: ds, weekday: _weekdayZh(ds), mode: 'daily_all', dir_name: ds, n_total: 0, n_finished: 0, n_upcoming: 0, n_pass: 0, sources_used: [], hit_summary: { n_total: 0, n_finished: 0 }, matches: [] });
       }
       if (ep === 'league_calibration') {
-        const eng = params.get('engine') === 'classic_dc' ? 'classic_dc' : 'com_biv';
-        return _jsonResp(await _loadStaticJson(`data/league_calibration_${eng}.json`, { force: forceReload }));
+        const eng = _normEngine(params.get('engine') || 'com_biv_k3t');
+        try {
+          return _jsonResp(await _loadStaticJson(`data/league_calibration_${eng}.json`, { force: forceReload }));
+        } catch (_e) {
+          return _jsonResp(await _loadStaticJson('data/league_calibration_com_biv_k3t.json', { force: forceReload }));
+        }
       }
       if (ep === 'v534_recent') return _jsonResp(await _loadStaticJson('data/v534_recent.json', { force: forceReload }));
       if (ep === 'history') return _jsonResp(await _loadStaticJson('data/history.json', { force: forceReload }));
@@ -810,7 +884,7 @@
         const lh = Number(params.get('lh') || 0), la = Number(params.get('la') || 0);
         const ah = params.get('ah') ? Number(params.get('ah')) : null;
         const ou = params.get('ou') ? Number(params.get('ou')) : null;
-        const eng = params.get('engine') || 'com_biv';
+        const eng = _normEngine(params.get('engine') || 'com_biv_k3t');
         return _jsonResp(_buildScoreProfile(lh, la, ah, ou, eng, -0.08));
       }
       if (ep === 'calc') {

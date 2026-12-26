@@ -149,12 +149,14 @@ table.dt tr.hl{background:var(--brand-soft)}
     <div class="brand-bars"><i></i><i></i><i></i></div>
     <div>
       <h1>足球盘面解构与泊松波胆 · 独立只读面板</h1>
-      <p>不区分赛池 · 每日全景波胆与总进球 · 7年10.7万场校准 COM-Poisson+双变量 · 反全零封 · 历史永久留存与复盘</p>
+      <p>不区分赛池 · 每日全景波胆与总进球 · 条件 COM-Poisson K3T（跨年16.8万场验证）· 反全零封 · 历史永久留存与复盘</p>
     </div>
   </div>
   <div class="header-tools">
-    <select id="engineSelect" title="切换波胆概率内核（默认 7 年样本外校准 COM-Poisson + 双变量）" style="padding:5px 9px;font-size:12px;border-radius:9px">
-      <option value="com_biv">🎯 COM-Poisson+双变量 (7年校准)</option>
+    <select id="engineSelect" title="切换波胆概率内核（默认 K3T=条件ν+双均值对齐+|AH|平局倾斜+兜底截距；保留 K5/旧基准 K0/经典DC 可回退对照）" style="padding:5px 9px;font-size:12px;border-radius:9px">
+      <option value="com_biv_k3t">🎯 条件 COM-Biv K3T (默认 · 均值对齐+平局倾斜+兜底)</option>
+      <option value="com_biv_k5">🧪 条件 COM-Biv K5 (对照 · 均值对齐+平局倾斜)</option>
+      <option value="com_biv">📦 旧基准 K0 (固定ν=1.08 COM-Biv)</option>
       <option value="classic_dc">📐 经典 Dixon-Coles (-0.08)</option>
     </select>
     <span class="pill-iso">零写主库 · 交易锁单以 v5.3.4 为准</span>
@@ -373,7 +375,7 @@ let state = {
   dirData: null, filter: 'all', selectedIdx: 0, lastProfile: null,
   v534Loaded: false, histLoaded: false, histData: null, snapCache: {}, activeSnapDate: '',
   days: [], today: '', activeDate: '', viewMode: 'daily', customDirPath: '', syncTimer: null,
-  engine: localStorage.getItem('profile_panel_engine') || 'com_biv',
+  engine: localStorage.getItem('profile_panel_engine_v2') || 'com_biv_k3t',
 };
 
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
@@ -399,7 +401,7 @@ if($('#engineSelect')){
   $('#engineSelect').value = state.engine;
   $('#engineSelect').onchange = () => {
     state.engine = $('#engineSelect').value;
-    localStorage.setItem('profile_panel_engine', state.engine);
+    localStorage.setItem('profile_panel_engine_v2', state.engine);
     state.v534Loaded = false;
     state.snapCache = {};
     if(state.viewMode === 'dir' && state.customDirPath){
@@ -588,7 +590,11 @@ function renderProfileHtml(prof){
   const engMeta = po.score_engine_meta || {};
   const engBadge = engMeta.engine === 'classic_dc'
     ? `<span class="badge">经典DC ρ=${engMeta.rho ?? -0.08}</span>`
-    : `<span class="badge info">COM-Biv ν=${engMeta.nu ?? 1.08} λ3=${engMeta.lam3 ?? 0.04}</span>`;
+    : engMeta.engine === 'com_biv_k3t'
+      ? `<span class="badge info" title="默认波胆主核 K3T（条件ν+双均值对齐+|AH|平局倾斜+低返还兜底截距，零侵入 v5.3.4）">K3T ν=${engMeta.nu ?? '—'} θ=${engMeta.draw_theta ?? 0}${engMeta.anchor_fallback ? ' · FB' : ''}</span>`
+      : engMeta.engine === 'com_biv_k5'
+        ? `<span class="badge warn" title="只读对照核 K5（无低返还兜底截距）">K5 ν=${engMeta.nu ?? '—'} θ=${engMeta.draw_theta ?? 0}</span>`
+        : `<span class="badge" title="旧默认基准 K0（固定ν=1.08，保留回退对照）">旧K0 ν=${engMeta.nu ?? 1.08} λ3=${engMeta.lam3 ?? 0.04}</span>`;
   const predMeta = po.predictability || {};
   const predBadgeCls = predMeta.level === 'high_variance' ? 'warn' : (predMeta.level === 'concentrated' ? 'ok' : 'info');
   const predBadge = predMeta.label
@@ -1383,9 +1389,15 @@ window.selectSnapDate = async function(dateStr){
     const ttgMassTxt = (hs.ttg3_mass_pct != null ? `3档预测质 ${hs.ttg3_mass_pct}% ｜ ` : '')
       + `75%区间命中 ${hs.ci75_pct ?? '—'}%`;
     const calSubTxt = (hs.rps_1x2 != null ? `RPS ${hs.rps_1x2} ｜ ` : '')
-      + (hs.score_nll != null ? `NLL ${hs.score_nll}` : '预测总球 − 实际总球')
+      + (hs.score_nll != null ? `SC_NLL ${hs.score_nll}` : '预测总球 − 实际总球')
+      + (hs.ttg_nll != null ? ` / TTG ${hs.ttg_nll}` : '')
       + (hs.over25_brier != null ? ` ｜ 大2.5 Brier ${hs.over25_brier}` : '')
       + (hs.over25_ece != null ? ` / ECE ${hs.over25_ece}` : '');
+    const pitNoteTxt = (hs.n_post_ko_excluded > 0)
+      ? `严格 PIT 赛前波胆（已隔离 ${hs.n_post_ko_excluded} 场赛后首存）`
+      : ((hs.n_finished_post_ko > 0)
+        ? `含 ${hs.n_finished_post_ko} 场赛后补录（非严格赛前首存）`
+        : '不区分赛池 · 严格 PIT 赛前波胆');
     const tr = hs.by_tail_regime || {};
     const trNorm = tr.normal || {};
     const trHigh = tr.high_tail || {};
@@ -1393,7 +1405,7 @@ window.selectSnapDate = async function(dateStr){
       ? `<div class="kpi" style="grid-column:1 / -1;padding:8px 12px"><div class="k">按波胆离散度分层复盘（常规低中球场 vs 高离散厚尾场 ≥4球≥38%）</div><div class="s" style="margin-top:4px;font-size:12.5px;color:var(--text)">常规场 (n=${trNorm.n_finished||0})：3席波胆 <b>${trNorm.top3_pct??'—'}%</b> / 总球3档 ${trNorm.ttg3_pct??'—'}% / NLL ${trNorm.score_nll??'—'} &nbsp;｜&nbsp; 高离散厚尾场 (n=${trHigh.n_finished||0})：3席波胆 <b>${trHigh.top3_pct??'—'}%</b> / 总球3档 ${trHigh.ttg3_pct??'—'}% / NLL ${trHigh.score_nll??'—'}</div></div>`
       : '';
     $('#snapHitKpis').innerHTML = hs.n_finished > 0 ? `
-      <div class="kpi"><div class="k">完场 / 总场次</div><div class="v">${hs.n_finished} / ${hs.n_total}</div><div class="s">不区分赛池 · 严格 PIT 赛前波胆</div></div>
+      <div class="kpi"><div class="k">完场 / 总场次</div><div class="v">${hs.n_finished} / ${hs.n_total}</div><div class="s">${pitNoteTxt}</div></div>
       <div class="kpi"><div class="k">首选 / 3席波胆命中</div><div class="v" style="color:var(--green)">${hs.top1_pct}% / ${hs.top3_pct}%</div><div class="s">${topMassTxt}</div></div>
       <div class="kpi"><div class="k">竞彩总球前2 / 前3档</div><div class="v" style="color:var(--brand)">${hs.ttg2_pct}% / ${hs.ttg3_pct}%</div><div class="s">${ttgMassTxt}</div></div>
       <div class="kpi"><div class="k">总进球偏差 / MAE</div><div class="v">${hs.bias_g>=0?'+':''}${hs.bias_g} / ${hs.mae_g}</div><div class="s">${calSubTxt}</div></div>
