@@ -34,6 +34,10 @@ body.theme-light header p{color:rgba(255,255,255,.86)}
 .header-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .hbtn{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.16);color:#eaf1f7;border-radius:9px;padding:6px 12px;font-size:12.5px;font-weight:600;cursor:pointer}
 .hbtn:hover{background:rgba(255,255,255,.13)}
+select.hbtn{background:#162433;color:#eaf1f7;border:1px solid rgba(132,232,76,.65);padding:6px 10px}
+select.hbtn option{background:#121b26;color:#eaf1f7}
+body.theme-light select.hbtn{background:#0b5d47;color:#ffffff;border-color:rgba(255,255,255,.55)}
+body.theme-light select.hbtn option{background:#ffffff;color:#142821}
 .hbtn.on{border-color:var(--brand);color:var(--brand);background:rgba(132,232,76,.12)}
 body.theme-light .hbtn.on{color:#d8ffe5;border-color:#7ce2b1;background:rgba(255,255,255,.2)}
 .pulse-dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:#64748b}
@@ -189,6 +193,13 @@ body.theme-light .pc-rev-banner{background:#fde8e8;color:#9b1c1c}
     </div>
   </div>
   <div class="header-tools">
+    <select class="hbtn" id="stakeModeSel" title="一键切换实盘建议仓位与账本曲线口径（仅改仓位展示与复盘测算，绝不改选单信号）">
+      <option value="flat_10">仓位：纯平注 1.0%</option>
+      <option value="flat_05">仓位：纯平注 0.5% 保守</option>
+      <option value="two_tier">仓位：两档 1.0/1.5%</option>
+      <option value="tier">仓位：三档 1.0/1.5/2.0%</option>
+      <option value="flat_15">仓位：纯平注 1.5%</option>
+    </select>
     <span class="pill" id="notifyStatusPill" title="复制 engine/config/notify.example.json 为 engine/config/notify.json 即可启用外部推送">推送：预留待配置</span>
     <button class="hbtn" id="btnTriggerScrape" title="唤醒后台守护进程立即抓盘一轮">⚡ 立即抓盘</button>
     <button class="hbtn" id="btnTriggerBackfill" title="自动检测关机断档并后台补齐完场回放与定位库（幂等只补影子单）">🔄 停机回补</button>
@@ -376,9 +387,39 @@ async function api(url) {
   return d;
 }
 
+const STAKE_MODE_MAP = {
+  flat_10: { label: '纯平注 1.0%', short: '纯平注' },
+  flat_05: { label: '纯平注 0.5% (保守)', short: '保守平注' },
+  two_tier: { label: '极简两档 1.0/1.5%', short: '两档' },
+  tier: { label: '三档 1.0/1.5/2.0%', short: '三档' },
+  flat_15: { label: '纯平注 1.5%', short: '进阶平注' },
+};
+function loadSavedStakeMode() {
+  try {
+    const v = localStorage.getItem('fq_stake_mode');
+    if (v && STAKE_MODE_MAP[v]) return v;
+  } catch (_e) {}
+  return 'flat_10';
+}
+function effectiveStakeInfo(origPct, origTier) {
+  const sm = state.stakeMode || 'flat_10';
+  const kp = Number(origPct || 0);
+  if (sm === 'flat_05') return { pct: 0.5, lbl: '保守平注', cls: '' };
+  if (sm === 'flat_10') return { pct: 1.0, lbl: '纯平注', cls: '' };
+  if (sm === 'flat_15') return { pct: 1.5, lbl: '进阶平注', cls: 't-mid' };
+  if (sm === 'two_tier') {
+    const hi = kp >= 1.49;
+    return { pct: hi ? 1.5 : 1.0, lbl: hi ? '两档·核心' : '两档·常规', cls: hi ? 't-mid' : '' };
+  }
+  const cls = kp >= 1.99 ? 't-top' : (kp >= 1.49 ? 't-mid' : '');
+  const lbl = origTier || (kp >= 1.99 ? '顶级档' : (kp >= 1.49 ? '强档' : '标准档'));
+  return { pct: kp, lbl, cls };
+}
+
 const state = {
   tab: 'radar',
-  radar: { mode: 'all', filter: 'all', mkt: 'all', stage: 'all', month: 'all', q: '', oddsFmt: 'dec', soundOn: true, lastSeenId: null, newIds: new Set(), pendingUserToggled: false },
+  stakeMode: loadSavedStakeMode(),
+  radar: { mode: 'all', filter: 'all', mkt: 'all', stage: 'all', month: 'all', q: '', oddsFmt: 'dec', soundOn: true, lastSeenId: null, newIds: new Set(), pendingUserToggled: false, lastItems: [], lastStats: {} },
   picks: { page: 1, total: 0, q: '', status: 'all', selected: '' },
   snaps: { page: 1, total: 0, q: '', fin: '0', selected: '' },
   live: { mode: 'all' },
@@ -960,10 +1001,13 @@ async function openDetail(mid, source) {
 
 async function loadLive() {
   const mode = state.live.mode;
+  const sm = state.stakeMode || 'flat_10';
+  const smMeta = STAKE_MODE_MAP[sm] || STAKE_MODE_MAP.flat_10;
+  const modePrefix = sm === 'tier' ? '三档' : smMeta.short;
   try {
-    const d = await api('/api/live_ledger?mode=' + encodeURIComponent(mode));
+    const d = await api('/api/live_ledger?mode=' + encodeURIComponent(mode) + '&stake_mode=' + encodeURIComponent(sm));
     const s = d.summary;
-    $('liveNotice').textContent = `记录总数 ${s.total}（已结算 ${s.settled} / 在途 ${s.open}）`;
+    $('liveNotice').textContent = `记录总数 ${s.total}（已结算 ${s.settled} / 在途 ${s.open}）· 当前口径：${smMeta.label}`;
     const kpis = $('liveKpis');
     kpis.replaceChildren();
     const addK = (k, v, sub) => {
@@ -971,8 +1015,8 @@ async function loadLive() {
       c.append(el('div', k, 'k'), el('div', v, 'v'), el('div', sub, 's'));
       kpis.append(c);
     };
-    addK('三档复利净值', `${Number(s.comp_return_pct || 0) >= 0 ? '+' : ''}${fmtNum(s.comp_return_pct, 2)}%`, `复利回撤 ${fmtNum(s.comp_max_dd_pct, 2)}% · Calmar ${fmtNum(s.comp_calmar, 2)}`);
-    addK('三档单利累计', `${Number(s.total_pnl_pct || 0) >= 0 ? '+' : ''}${fmtNum(s.total_pnl_pct, 2)}%`, `单利回撤 ${fmtNum(s.max_dd_pct, 2)}% · 平注 ${s.total_pnl_unit >= 0 ? '+' : ''}${fmtNum(s.total_pnl_unit, 2)}u (${s.flat_roi_pct != null ? (s.flat_roi_pct >= 0 ? '+' : '') + fmtNum(s.flat_roi_pct, 2) + '%' : '—'})`);
+    addK(`${modePrefix}复利净值`, `${Number(s.comp_return_pct || 0) >= 0 ? '+' : ''}${fmtNum(s.comp_return_pct, 2)}%`, `复利回撤 ${fmtNum(s.comp_max_dd_pct, 2)}% · Calmar ${fmtNum(s.comp_calmar, 2)}`);
+    addK(`${modePrefix}单利累计`, `${Number(s.total_pnl_pct || 0) >= 0 ? '+' : ''}${fmtNum(s.total_pnl_pct, 2)}%`, `单利回撤 ${fmtNum(s.max_dd_pct, 2)}% · 平注 ${s.total_pnl_unit >= 0 ? '+' : ''}${fmtNum(s.total_pnl_unit, 2)}u (${s.flat_roi_pct != null ? (s.flat_roi_pct >= 0 ? '+' : '') + fmtNum(s.flat_roi_pct, 2) + '%' : '—'})`);
     const expStr = s.total_exp_pct != null ? ((s.total_exp_pct >= 0 ? '+' : '') + fmtNum(s.total_exp_pct, 2) + '%') : '—';
     const gapSub = s.luck_gap_pct != null ? `运气偏离 ${s.luck_gap_pct >= 0 ? '+' : ''}${fmtNum(s.luck_gap_pct, 2)}% (${s.exp_obs_cnt}单)` : '暂无预期基准';
     addK('累计预期收益', expStr, gapSub);
@@ -1016,7 +1060,7 @@ async function loadLive() {
       ];
       renderLineChart(
         cw,
-        '实盘三档收益曲线：复利净值 (%) vs 固定本金单利 (%) vs 预期收益 (CLV/EV)',
+        `收益曲线（${smMeta.label}）：复利净值 (%) vs 固定本金单利 (%) vs 预期收益 (CLV/EV)`,
         legend,
         xDates,
         series,
@@ -1062,6 +1106,52 @@ async function loadLive() {
       }
       tSec.append(tGrid);
       body.append(tSec);
+    }
+
+    if (d.three_ledger && d.three_ledger.process_audit) {
+      const tl = d.three_ledger;
+      const pq = tl.price_quality || {};
+      const q2 = (tl.process_audit || {}).matrix_2x2 || {};
+      const ops = (tl.process_audit || {}).ops_audit || {};
+      const aSec = el('div', null, 'sec');
+      aSec.append(el('h3', '三账本分离复盘（价格质量 CLV · 2×2 防毒反馈矩阵 · 运维分账）'));
+      const aGrid = el('div', '', 'bk-grid');
+      const addBox = (t, v, sub, col) => {
+        const b = el('div', '', 'bk-box');
+        b.append(el('div', t, 't'));
+        const ve = el('div', v, 'v');
+        if (col) ve.style.color = col;
+        b.append(ve, el('div', sub, 'muted'));
+        aGrid.append(b);
+      };
+      addBox(
+        '价格质量账本 (收盘平博CLV)',
+        pq.avg_clv_pct != null ? `${pq.avg_clv_pct >= 0 ? '+' : ''}${fmtNum(pq.avg_clv_pct, 2)}%` : '—',
+        `正CLV占比 ${pq.pos_clv_rate_pct != null ? fmtNum(pq.pos_clv_rate_pct, 1) + '%' : '—'} · 运气差 ${pq.luck_gap_u != null ? (pq.luck_gap_u >= 0 ? '+' : '') + fmtNum(pq.luck_gap_u, 2) + 'u' : '—'}`,
+        (pq.avg_clv_pct || 0) >= 0 ? 'var(--brand)' : 'var(--danger)'
+      );
+      addBox(
+        '好价象限 (CLV ≥ 0)',
+        `赢 ${q2.good_price_win || 0} / 输 ${q2.good_price_loss || 0}`,
+        '好价输 = 正常方差，绝不因短期连黑随意改策略',
+        'var(--brand)'
+      );
+      addBox(
+        '⚠ 差价象限 (CLV < 0)',
+        `赢 ${q2.bad_price_win_toxic || 0} / 输 ${q2.bad_price_loss || 0}`,
+        '差价赢 = 毒反馈预警（严防运气赢诱发盲目加注）',
+        'var(--warn)'
+      );
+      if (ops && ops.cycles_total) {
+        addBox(
+          '守护运维分账审计',
+          `巡检 ${ops.cycles_total} 轮`,
+          `抓盘败 ${ops.scrape_fail_cycles || 0} · 缺数 ${ops.missing_quotes_total || 0} · 低水拦 ${ops.water_reject_total || 0} · 敞口拦 ${ops.cap_skipped_total || 0}`,
+          ''
+        );
+      }
+      aSec.append(aGrid);
+      body.append(aSec);
     }
 
     if (d.monthly && d.monthly.length) {
@@ -1394,11 +1484,45 @@ function renderDaemonBar(dm) {
     scanning: `正在 ${dm.model_version || 'v5.3.4'} 扫盘...`,
     settling: '正在完场结算...',
     error: '运行中（上轮有异常）',
+    stale: '守护已失活（超时未更新）',
     stopped: '已停止',
     not_started: '未启动',
   };
-  dot.className = 'pulse-dot ' + (dm.running ? (dm.status === 'error' ? 'err' : (dm.status === 'idle' ? 'ok' : 'busy')) : '');
-  txt.textContent = statusMap[dm.status] || dm.status;
+  let effRunning = Boolean(dm.running);
+  let effStatus = dm.status || 'not_started';
+  let staleMin = dm.stale_minutes != null ? Number(dm.stale_minutes) : null;
+  let ageMin = dm.last_update_age_min != null ? Number(dm.last_update_age_min) : null;
+  const _parseLocalTs = (s) => {
+    if (!s) return null;
+    const m = String(s).trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+    if (!m) return null;
+    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0));
+    return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+  };
+  const nowMs = Date.now();
+  const endMs = _parseLocalTs(dm.last_cycle_end);
+  if (endMs != null && nowMs >= endMs) {
+    ageMin = +((nowMs - endMs) / 60000).toFixed(1);
+  }
+  const nextMs = _parseLocalTs(dm.next_cycle_at);
+  const ivMin = Math.max(10, Number(dm.interval_min || 15));
+  if (effRunning && nextMs != null && (nowMs - nextMs) / 60000 > ivMin) {
+    effRunning = false;
+    effStatus = 'stale';
+    staleMin = +((nowMs - nextMs) / 60000).toFixed(1);
+  }
+  dot.className = 'pulse-dot ' + (effStatus === 'stale' ? 'err' : (effRunning ? (effStatus === 'error' ? 'err' : (effStatus === 'idle' ? 'ok' : 'busy')) : ''));
+  if (effStatus === 'stale') {
+    const lagStr = staleMin != null ? `超时 ${Math.round(staleMin)}m` : '已超时';
+    txt.innerHTML = `<span style="color:#f87171">${statusMap.stale}（${lagStr}）</span>`;
+  } else {
+    txt.textContent = statusMap[effStatus] || effStatus;
+  }
+  const ageTxt = ageMin != null
+    ? (ageMin >= 60
+      ? ` <span style="color:#fbbf24">(${Math.round(ageMin)}m前)</span>`
+      : ` (${Math.round(ageMin)}m前)`)
+    : '';
 
   const mp = dm.mktpower || {};
   const mpTxt = (mp.ah_matches || mp.ou_matches)
@@ -1416,9 +1540,17 @@ function renderDaemonBar(dm) {
   }
   if (dm.cycle_count > 0) {
     const ls = dm.last_stats || {};
+    const af = ls.audit_funnel || {};
     const pcN = Number(ls.pending_confirm || 0);
     const pcTxt = pcN > 0 ? ` / ⏳待确认 <b>${pcN}</b>` : '';
-    meta.innerHTML = `引擎 <b>${dm.model_version || 'v5.3.4'}</b> · 数据源 <b>${dm.source}</b> · 第 <b>${dm.cycle_count}</b> 轮 · 上次 <b>${dm.last_cycle_end || '—'}</b>（扫 ${ls.n_open || 0} 场 / 新推 ${ls.new_picks || 0}${pcTxt} / 结算 ${ls.newly_settled || 0}）${fpTxt} · 下次 <b>${dm.next_cycle_at || '—'}</b>${mpTxt}${gbTxt}${dm.last_error ? ` · <span class="error">${dm.last_error}</span>` : ''}`;
+    const missN = Number(ls.missing_quotes ?? af.n_missing_quotes ?? 0);
+    const staleN = Number(ls.stale_exec ?? af.n_stale_exec ?? 0);
+    const waterN = Number(ls.water_reject ?? af.n_watch_water_reject ?? 0);
+    const capN = Number(ls.cap_skipped ?? af.n_cap_skipped ?? 0);
+    const audTxt = (missN || staleN || waterN || capN)
+      ? ` · 分账[缺数 <b>${missN}</b>/陈旧 <b>${staleN}</b>/低水拦 <b>${waterN}</b>/敞口拦 <b>${capN}</b>]`
+      : '';
+    meta.innerHTML = `引擎 <b>${dm.model_version || 'v5.3.4'}</b> · 数据源 <b>${dm.source}</b> · 第 <b>${dm.cycle_count}</b> 轮 · 上次 <b>${dm.last_cycle_end || '—'}</b>${ageTxt}（扫 ${ls.n_open || 0} 场 / 新推 ${ls.new_picks || 0}${pcTxt} / 结算 ${ls.newly_settled || 0}）${audTxt}${fpTxt} · 下次 <b>${dm.next_cycle_at || '—'}</b>${mpTxt}${gbTxt}${dm.last_error ? ` · <span class="error">${dm.last_error}</span>` : ''}`;
   } else {
     meta.innerHTML = `双击 <code>launchers/全自动雷达看板.bat</code> 启动 ${dm.model_version || 'v5.3.4'} 球探全站自动抓盘、防脉冲持续确认、Watch 3m 快扫、停机自动回补、临场反转监测与完场自动结算${mpTxt}${gbTxt}`;
   }
@@ -1599,10 +1731,8 @@ function renderRadarCards(items, stats) {
     const colRing = el('div', '', 'pc-ring-col');
     const tmBox = el('div', '', 'pc-time');
     tmBox.appendChild(el('div', fmtShortTime(it.placed_at)));
-    const kpVal = Number(it.kelly_pct || 0);
-    const tierCls = kpVal >= 1.99 ? 't-top' : (kpVal >= 1.49 ? 't-mid' : '');
-    const tierLbl = it.stake_tier || (kpVal >= 1.99 ? '顶级档' : (kpVal >= 1.49 ? '强档' : '标准档'));
-    tmBox.appendChild(el('div', `仓位 ${kpVal.toFixed(1)}% · ${tierLbl}`, 'pc-stake' + (tierCls ? ' ' + tierCls : '')));
+    const stInfo = effectiveStakeInfo(it.kelly_pct, it.stake_tier);
+    tmBox.appendChild(el('div', `仓位 ${stInfo.pct.toFixed(1)}% · ${stInfo.lbl}`, 'pc-stake' + (stInfo.cls ? ' ' + stInfo.cls : '')));
     colRing.appendChild(tmBox);
     colRing.appendChild(makeWinRing(it.pnet_pct));
     main.appendChild(colRing);
@@ -1670,7 +1800,9 @@ async function loadRadar(isAutoPoll = false) {
       }
     }
     if (r.lastSeenId === null || lid > r.lastSeenId) r.lastSeenId = lid;
-    renderRadarCards(d.items || [], d.stats || {});
+    r.lastItems = d.items || [];
+    r.lastStats = d.stats || {};
+    renderRadarCards(r.lastItems, r.lastStats);
   } catch (e) {
     if (!isAutoPoll) {
       $('rfList').innerHTML = `<div class="dist-card error">加载推单流失败：${e.message}</div>`;
@@ -1748,6 +1880,19 @@ $('btnSoundToggle').onclick = () => {
 $('btnThemeToggle').onclick = () => {
   document.body.classList.toggle('theme-light');
 };
+if ($('stakeModeSel')) {
+  $('stakeModeSel').value = state.stakeMode;
+  $('stakeModeSel').onchange = () => {
+    state.stakeMode = $('stakeModeSel').value || 'flat_10';
+    try { localStorage.setItem('fq_stake_mode', state.stakeMode); } catch (_e) {}
+    const lbl = (STAKE_MODE_MAP[state.stakeMode] || STAKE_MODE_MAP.flat_10).label;
+    showToast(`已切换仓位口径：${lbl}（仅改仓位与收益测算，选单信号不变）`);
+    if (state.radar.lastItems && state.radar.lastItems.length) {
+      renderRadarCards(state.radar.lastItems, state.radar.lastStats || {});
+    }
+    loadLive();
+  };
+}
 $('btnTriggerScrape').onclick = async () => {
   const b = $('btnTriggerScrape');
   b.disabled = true;
@@ -2046,7 +2191,19 @@ if (PUB_CFG.public_readonly) {
 
 loadOverview();
 loadRadar();
-setInterval(() => { if (state.tab === 'radar') loadRadar(true); }, 10000);
+setInterval(() => {
+  if (document.hidden) return;
+  if (state.tab === 'radar') loadRadar(true);
+}, 10000);
+setInterval(() => {
+  if (document.hidden) return;
+  if (state.tab === 'ledger') loadLiveLedger();
+}, 60000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (state.tab === 'radar') loadRadar(true);
+  else if (state.tab === 'ledger') loadLiveLedger();
+});
 </script>
 </body>
 </html>

@@ -564,10 +564,36 @@ function renderProfileHtml(prof){
       </tbody></table></div></div>`;
   }
 
+  let ladderCmpHtml = '';
+  if(po.ladder_compare){
+    const lc = po.ladder_compare;
+    const ouLc = lc.ou;
+    const ahLc = lc.ah;
+    const parts = [];
+    if(ouLc){
+      parts.push(`<div class="box"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>多档 OU 去水差分（${ouLc.n_half_lines} 条半档线）</b><span class="badge ${ouLc.divergent?'warn':'ok'}">KL ${ouLc.kl_div.toFixed(4)}${ouLc.delta_p_ge4_pp!=null?` · Δ≥4球 ${ouLc.delta_p_ge4_pp>=0?'+':''}${ouLc.delta_p_ge4_pp}pp`:''}</span></div>
+        <div class="table-wrap"><table class="dt"><thead><tr><th>总球区间</th><th>市场去水%</th><th>校准模型%</th><th>偏差</th></tr></thead><tbody>
+          ${(ouLc.intervals||[]).map(it => `<tr><td><b>${esc(it.label)}</b></td><td>${it.mkt_pct.toFixed(1)}%</td><td><b>${it.model_pct.toFixed(1)}%</b></td><td style="color:${Math.abs(it.diff_pp)>=3?'var(--amber)':'var(--muted)'}">${it.diff_pp>=0?'+':''}${it.diff_pp.toFixed(1)}pp</td></tr>`).join('')}
+        </tbody></table></div></div>`);
+    }
+    if(ahLc){
+      parts.push(`<div class="box"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>多档 AH 零抽水净胜校验（${ahLc.n_ah_lines} 档）</b><span class="badge ${ahLc.divergent?'warn':'ok'}">Δ净胜 ${ahLc.delta_exp_margin>=0?'+':''}${ahLc.delta_exp_margin}</span></div>
+        <div class="muted" style="line-height:1.8">市场净胜期望 <b>${ahLc.mkt_exp_margin>=0?'+':''}${ahLc.mkt_exp_margin}</b> vs 模型 <b>${ahLc.model_exp_margin>=0?'+':''}${ahLc.model_exp_margin}</b><br>主净胜≥2：市场 ${ahLc.mkt_h_ge2_pct}% / 模型 ${ahLc.model_h_ge2_pct}% ｜ 客净胜≥2：市场 ${ahLc.mkt_a_ge2_pct}% / 模型 ${ahLc.model_a_ge2_pct}%<br>零抽水方程残差 ${ahLc.zero_vig_rms_residual}${ahLc.edge_err_1x2!=null?` ｜ 1X2 边缘差 ${(ahLc.edge_err_1x2*100).toFixed(1)}pp`:''}</div></div>`);
+    }
+    if(parts.length){
+      ladderCmpHtml = `<div class="sec"><h3>🧮 多档去水非参数边缘交叉校验（纯只读诊断，不改尖端主模型）</h3><div class="${parts.length>1?'two-col':''}">${parts.join('')}</div></div>`;
+    }
+  }
+
   const engMeta = po.score_engine_meta || {};
   const engBadge = engMeta.engine === 'classic_dc'
     ? `<span class="badge">经典DC ρ=${engMeta.rho ?? -0.08}</span>`
     : `<span class="badge info">COM-Biv ν=${engMeta.nu ?? 1.08} λ3=${engMeta.lam3 ?? 0.04}</span>`;
+  const predMeta = po.predictability || {};
+  const predBadgeCls = predMeta.level === 'high_variance' ? 'warn' : (predMeta.level === 'concentrated' ? 'ok' : 'info');
+  const predBadge = predMeta.label
+    ? `<span class="badge ${predBadgeCls}" title="波胆熵 ${predMeta.score_entropy ?? '—'} bits · 50%覆盖需 ${predMeta.n50_scores ?? '—'} 席 · ≥4球 ${predMeta.p_ge4_pct ?? '—'}%">${esc(predMeta.label)} · N50=${predMeta.n50_scores ?? '—'}席</span>`
+    : '';
   const ci = po.goal_ci || {};
   const ciTxt = (ci.ci50 && ci.ci75)
     ? `核心 ${ci.ci50.label}(${ci.ci50.prob_pct}%) ｜ 稳健 ${ci.ci75.label}(${ci.ci75.prob_pct}%)`
@@ -582,6 +608,7 @@ function renderProfileHtml(prof){
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         ${engBadge}
+        ${predBadge}
         <span class="badge ${gateCls}">闸门 ${esc(gt.status)}</span>
         <button type="button" onclick="openSimilarForCurrent()" title="基于纯亚洲尖端历史库检索同型 (λH, λA) 历史赛果分布（严格赛前 PIT，仅作直觉对照）">🔍 相似历史对照</button>
         ${PUB_CFG.public_readonly ? '' : '<button type="button" onclick="bookmarkCurrentProfile()" title="永久保存到历史记录（关机重启不丢失）">⭐ 收藏</button>'}
@@ -603,7 +630,10 @@ function renderProfileHtml(prof){
       <h3>🎯 泊松波胆热力矩阵 & 竞彩总进球分布</h3>
       <div class="two-col">
         <div class="box">
-          <div style="font-size:12.5px;font-weight:700;margin-bottom:8px;color:var(--muted)">推荐 3 席自洽波胆（已校验反全零封下限）</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+            <span style="font-size:12.5px;font-weight:700;color:var(--muted)">推荐 3 席自洽波胆（已校验反全零封下限）</span>
+            ${predMeta.top3_cover_pct != null ? `<span class="badge ${predBadgeCls}">3席覆盖 ${predMeta.top3_cover_pct}% · 50%需${predMeta.n50_scores}席</span>` : ''}
+          </div>
           <div class="rec3-wrap">
             ${po.rec3.map((x,i) => `<div class="rec-card ${i===0?'p0':''}"><div class="sc">${esc(x.score)}</div><div class="pr">${x.prob_pct.toFixed(1)}%</div><div class="rl">${esc(x.role)}</div></div>`).join('')}
           </div>
@@ -622,7 +652,8 @@ function renderProfileHtml(prof){
             <span class="badge info">前三档覆盖 ${po.jc_ttg.cover_pct}%</span>
           </div>
           <div style="font-size:17px;font-weight:800;margin:6px 0 4px">${esc(po.jc_ttg.text)}</div>
-          <div class="muted">≤2球 ${po.p_le2_pct}% ｜ ≥3球 ${po.p_ge3_pct}% ｜ 双方进球 ${po.p_btts_pct}% ｜ 胜≥2球 主${po.p_h_ge2_pct}% / 客${po.p_a_ge2_pct}%</div>
+          <div class="muted">≤2球 ${po.p_le2_pct}% ｜ ≥3球 ${po.p_ge3_pct}%${po.p_ge4_pct!=null?` ｜ ≥4球 <b>${po.p_ge4_pct}%</b>`:''} ｜ 双方进球 ${po.p_btts_pct}% ｜ 胜≥2球 主${po.p_h_ge2_pct}% / 客${po.p_a_ge2_pct}%</div>
+          ${(predMeta.tail_labels && predMeta.tail_labels.length) ? `<div class="muted" style="margin-top:3px;font-size:11.5px">宽池必含档(≥5%)：<b>${esc(predMeta.tail_labels.join(' / '))}</b>${(predMeta.high_tail_labels && predMeta.high_tail_labels.length) ? ` <span class="badge warn" style="font-size:10.5px">厚尾 ${esc(predMeta.high_tail_labels.join('/'))}</span>` : ''}</div>` : ''}
           <div class="gchart">
             ${po.goal_bins.map(g => {
               const hPct = Math.max(4, Math.round(g.prob_pct / maxGoal * 100));
@@ -637,6 +668,7 @@ function renderProfileHtml(prof){
     </div>
 
     ${ttgCmpHtml}
+    ${ladderCmpHtml}
 
     ${mktRows ? `<div class="sec"><h3>📐 三市场初→即共识概览</h3><div class="table-wrap"><table class="dt"><thead><tr><th>市场</th><th>初盘共识</th><th>即盘共识</th><th>返还率 / 泊松公平对照</th></tr></thead><tbody>${mktRows}</tbody></table></div>${bfHtml}</div>` : ''}
 
@@ -1334,11 +1366,18 @@ window.selectSnapDate = async function(dateStr){
       + (hs.score_nll != null ? `NLL ${hs.score_nll}` : '预测总球 − 实际总球')
       + (hs.over25_brier != null ? ` ｜ 大2.5 Brier ${hs.over25_brier}` : '')
       + (hs.over25_ece != null ? ` / ECE ${hs.over25_ece}` : '');
+    const tr = hs.by_tail_regime || {};
+    const trNorm = tr.normal || {};
+    const trHigh = tr.high_tail || {};
+    const tailStr = (hs.n_finished > 0 && (trNorm.n_finished || trHigh.n_finished))
+      ? `<div class="kpi" style="grid-column:1 / -1;padding:8px 12px"><div class="k">按波胆离散度分层复盘（常规低中球场 vs 高离散厚尾场 ≥4球≥38%）</div><div class="s" style="margin-top:4px;font-size:12.5px;color:var(--text)">常规场 (n=${trNorm.n_finished||0})：3席波胆 <b>${trNorm.top3_pct??'—'}%</b> / 总球3档 ${trNorm.ttg3_pct??'—'}% / NLL ${trNorm.score_nll??'—'} &nbsp;｜&nbsp; 高离散厚尾场 (n=${trHigh.n_finished||0})：3席波胆 <b>${trHigh.top3_pct??'—'}%</b> / 总球3档 ${trHigh.ttg3_pct??'—'}% / NLL ${trHigh.score_nll??'—'}</div></div>`
+      : '';
     $('#snapHitKpis').innerHTML = hs.n_finished > 0 ? `
       <div class="kpi"><div class="k">完场 / 总场次</div><div class="v">${hs.n_finished} / ${hs.n_total}</div><div class="s">不区分赛池 · 严格 PIT 赛前波胆</div></div>
       <div class="kpi"><div class="k">首选 / 3席波胆命中</div><div class="v" style="color:var(--green)">${hs.top1_pct}% / ${hs.top3_pct}%</div><div class="s">${topMassTxt}</div></div>
       <div class="kpi"><div class="k">竞彩总球前2 / 前3档</div><div class="v" style="color:var(--brand)">${hs.ttg2_pct}% / ${hs.ttg3_pct}%</div><div class="s">${ttgMassTxt}</div></div>
       <div class="kpi"><div class="k">总进球偏差 / MAE</div><div class="v">${hs.bias_g>=0?'+':''}${hs.bias_g} / ${hs.mae_g}</div><div class="s">${calSubTxt}</div></div>
+      ${tailStr}
     ` : `<div class="kpi"><div class="k">当日全赛池场次</div><div class="v">${data.n_total}</div><div class="s">${data.n_total ? '完场后自动回填比分并统计命中率' : '当日暂无本地数据，可在首页点「补全当日全赛池」'}</div></div>`;
 
     const arr = data.matches || [];
@@ -1477,6 +1516,22 @@ if(PUB_CFG.public_readonly){
 
 loadDays(false);
 if(!PUB_CFG.public_readonly) loadDirOptions();
+setInterval(() => {
+  if (document.hidden || state.viewMode !== 'daily' || !state.activeDate) return;
+  const today = state.today || new Date().toISOString().slice(0, 10);
+  const yest = shiftIsoDate(today, -1);
+  if (state.activeDate === today || state.activeDate === yest) {
+    loadDay(state.activeDate, false);
+  }
+}, 120000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || state.viewMode !== 'daily' || !state.activeDate) return;
+  const today = state.today || new Date().toISOString().slice(0, 10);
+  const yest = shiftIsoDate(today, -1);
+  if (state.activeDate === today || state.activeDate === yest) {
+    loadDay(state.activeDate, false);
+  }
+});
 </script>
 </body>
 </html>

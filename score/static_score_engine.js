@@ -2,6 +2,9 @@
 (function () {
   const _origFetch = window.fetch.bind(window);
   const _memCache = new Map();
+  const _inflight = new Map();
+  const STATIC_TTL_MS = 60 * 1000;
+  const KNN_TTL_MS = 60 * 60 * 1000;
   let _knnPromise = null;
 
   function _jsonResp(obj, status) {
@@ -11,13 +14,31 @@
     });
   }
 
-  async function _loadStaticJson(relPath) {
-    if (_memCache.has(relPath)) return _memCache.get(relPath);
-    const r = await _origFetch(relPath, { cache: 'no-store' });
-    if (!r.ok) throw new Error('静态数据未找到: ' + relPath);
-    const d = await r.json();
-    _memCache.set(relPath, d);
-    return d;
+  async function _loadStaticJson(relPath, opts) {
+    const force = Boolean(opts && opts.force);
+    const isKnn = String(relPath).includes('knn_index');
+    const ttlMs = (opts && Number.isFinite(opts.ttlMs)) ? opts.ttlMs : (isKnn ? KNN_TTL_MS : STATIC_TTL_MS);
+    const now = Date.now();
+    const hit = _memCache.get(relPath);
+    if (!force && hit && (now - hit.ts) < ttlMs) return hit.data;
+    if (!force && _inflight.has(relPath)) return _inflight.get(relPath);
+    const url = isKnn ? relPath : `${relPath}${relPath.includes('?') ? '&' : '?'}_ts=${now}`;
+    const p = _origFetch(url, { cache: isKnn ? 'default' : 'no-store' })
+      .then(async (r) => {
+        if (!r.ok) throw new Error('静态数据未找到: ' + relPath);
+        const d = await r.json();
+        _memCache.set(relPath, { data: d, ts: Date.now() });
+        return d;
+      })
+      .catch((err) => {
+        if (hit) return hit.data;
+        throw err;
+      })
+      .finally(() => {
+        _inflight.delete(relPath);
+      });
+    _inflight.set(relPath, p);
+    return p;
   }
 
   // ---- 数学内核：严格对齐 match_profile_readonly.py (COM-Poisson ν=1.08 + 双变量 λ3=0.04 + 温和 DC ρ=-0.02 + 2-0/0-2反扑0.06) ----
@@ -464,21 +485,22 @@
     const ep = m[1];
     const params = new URLSearchParams(m[2] || '');
     try {
-      if (ep === 'days') return _jsonResp(await _loadStaticJson('data/days.json'));
+      const forceReload = params.get('refresh') === '1' || params.get('_force') === '1';
+      if (ep === 'days') return _jsonResp(await _loadStaticJson('data/days.json', { force: forceReload }));
       if (ep === 'day') {
         const ds = params.get('date') || '';
         try {
-          return _jsonResp(await _loadStaticJson(`data/days/${ds}.json`));
+          return _jsonResp(await _loadStaticJson(`data/days/${ds}.json`, { force: forceReload }));
         } catch (_e) {
           return _jsonResp({ date: ds, weekday: '', mode: 'daily_all', dir_name: ds, n_total: 0, n_finished: 0, n_upcoming: 0, n_pass: 0, sources_used: [], hit_summary: { n_total: 0, n_finished: 0 }, matches: [] });
         }
       }
       if (ep === 'league_calibration') {
         const eng = params.get('engine') === 'classic_dc' ? 'classic_dc' : 'com_biv';
-        return _jsonResp(await _loadStaticJson(`data/league_calibration_${eng}.json`));
+        return _jsonResp(await _loadStaticJson(`data/league_calibration_${eng}.json`, { force: forceReload }));
       }
-      if (ep === 'v534_recent') return _jsonResp(await _loadStaticJson('data/v534_recent.json'));
-      if (ep === 'history') return _jsonResp(await _loadStaticJson('data/history.json'));
+      if (ep === 'v534_recent') return _jsonResp(await _loadStaticJson('data/v534_recent.json', { force: forceReload }));
+      if (ep === 'history') return _jsonResp(await _loadStaticJson('data/history.json', { force: forceReload }));
       if (ep === 'similar') return _jsonResp(await _handleSimilar(params));
       if (ep === 'score_from_lambda') {
         const lh = Number(params.get('lh') || 0), la = Number(params.get('la') || 0);

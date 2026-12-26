@@ -2,6 +2,8 @@
 (function () {
   const _origFetch = window.fetch.bind(window);
   const _memCache = new Map();
+  const _inflight = new Map();
+  const STATIC_TTL_MS = 45 * 1000;
 
   function _jsonResp(obj, status) {
     return new Response(JSON.stringify(obj), {
@@ -10,13 +12,60 @@
     });
   }
 
-  async function _loadStaticJson(relPath) {
-    if (_memCache.has(relPath)) return _memCache.get(relPath);
-    const r = await _origFetch(relPath, { cache: 'no-store' });
-    if (!r.ok) throw new Error('静态数据未找到: ' + relPath);
-    const d = await r.json();
-    _memCache.set(relPath, d);
-    return d;
+  async function _loadStaticJson(relPath, opts) {
+    const force = Boolean(opts && opts.force);
+    const ttlMs = (opts && Number.isFinite(opts.ttlMs)) ? opts.ttlMs : STATIC_TTL_MS;
+    const now = Date.now();
+    const hit = _memCache.get(relPath);
+    if (!force && hit && (now - hit.ts) < ttlMs) return hit.data;
+    if (!force && _inflight.has(relPath)) return _inflight.get(relPath);
+    const sep = relPath.includes('?') ? '&' : '?';
+    const url = `${relPath}${sep}_ts=${now}`;
+    const p = _origFetch(url, { cache: 'no-store' })
+      .then(async (r) => {
+        if (!r.ok) throw new Error('静态数据未找到: ' + relPath);
+        const d = await r.json();
+        _memCache.set(relPath, { data: d, ts: Date.now() });
+        return d;
+      })
+      .catch((err) => {
+        if (hit) return hit.data;
+        throw err;
+      })
+      .finally(() => {
+        _inflight.delete(relPath);
+      });
+    _inflight.set(relPath, p);
+    return p;
+  }
+
+  function _parseLocalTs(s) {
+    if (!s) return null;
+    const m = String(s).trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+    if (!m) return null;
+    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0));
+    return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+  }
+
+  function _enrichDaemonFreshness(dm) {
+    const out = Object.assign({}, dm || {});
+    const now = Date.now();
+    const endTs = _parseLocalTs(out.last_cycle_end);
+    if (endTs != null && now >= endTs) {
+      out.last_update_age_min = +((now - endTs) / 60000).toFixed(1);
+    }
+    const nextTs = _parseLocalTs(out.next_cycle_at);
+    const ivMin = Math.max(10, Number(out.interval_min || 15));
+    if (out.running && nextTs != null) {
+      const overdueMin = (now - nextTs) / 60000;
+      if (overdueMin > ivMin) {
+        out.running = false;
+        out.status = 'stale';
+        out.stale = true;
+        out.stale_minutes = +overdueMin.toFixed(1);
+      }
+    }
+    return out;
   }
 
   function _calcStats(arr) {
@@ -71,6 +120,86 @@
     };
   }
 
+  function _effStake(origPct, smode) {
+    const kp = Number(origPct || 0);
+    if (smode === 'flat_05') return { pct: 0.5, lbl: '纯平注 0.5%' };
+    if (smode === 'flat_10') return { pct: 1.0, lbl: '纯平注 1.0%' };
+    if (smode === 'flat_15') return { pct: 1.5, lbl: '纯平注 1.5%' };
+    if (smode === 'two_tier') return kp >= 1.49 ? { pct: 1.5, lbl: '两档·核心' } : { pct: 1.0, lbl: '两档·常规' };
+    return { pct: kp, lbl: kp >= 1.99 ? '顶级档' : (kp >= 1.49 ? '强档' : '标准档') };
+  }
+
+  function _recalcLedgerForStakeMode(base, smode) {
+    if (!smode || smode === 'tier' || !base || !Array.isArray(base.curve)) return base;
+    const out = JSON.parse(JSON.stringify(base));
+    const curve = out.curve || [];
+    let cumPct = 0, cumExp = 0, peak = 0, maxDd = 0;
+    let cEq = 1, cPk = 1, cMdd = 0, stakeSum = 0;
+    const byKo = [];
+    for (const c of curve) {
+      const tk = String(c.time || c.date || '').slice(0, 16);
+      if (byKo.length && byKo[byKo.length - 1][0] === tk) byKo[byKo.length - 1][1].push(c);
+      else byKo.push([tk, [c]]);
+    }
+    for (const [, batch] of byKo) {
+      const startEq = cEq;
+      let batchDelta = 0;
+      for (const c of batch) {
+        const st = _effStake(c.stake_pct, smode);
+        const pu = Number(c.pnl_unit || 0);
+        batchDelta += startEq * (st.pct / 100) * pu;
+      }
+      const eqAfter = Math.max(0, startEq + batchDelta);
+      if (eqAfter >= cPk) cPk = eqAfter;
+      const ddBatch = cPk > 1e-12 ? (cPk - eqAfter) / cPk * 100 : 0;
+      cMdd = Math.max(cMdd, ddBatch);
+      let runEq = startEq;
+      for (const c of batch) {
+        const origSt = Number(c.stake_pct || 0);
+        const st = _effStake(origSt, smode);
+        const pu = Number(c.pnl_unit || 0);
+        const pp = st.pct * pu;
+        const scale = origSt > 1e-9 ? (st.pct / origSt) : 1;
+        const ep = Number(c.exp_pct || 0) * scale;
+        stakeSum += st.pct;
+        cumPct += pp;
+        cumExp += ep;
+        peak = Math.max(peak, cumPct);
+        const dd = peak - cumPct;
+        maxDd = Math.max(maxDd, dd);
+        runEq = Math.max(0, runEq + startEq * (st.pct / 100) * pu);
+        c.stake_pct = st.pct;
+        c.stake_tier = st.lbl;
+        c.pnl_pct = +pp.toFixed(4);
+        c.exp_pct = +ep.toFixed(4);
+        c.cum_pct = +cumPct.toFixed(4);
+        c.comp_pct = +((runEq - 1) * 100).toFixed(4);
+        c.cum_exp_pct = +cumExp.toFixed(4);
+        c.dd_pct = +dd.toFixed(4);
+        c.comp_dd_pct = +ddBatch.toFixed(4);
+      }
+      cEq = eqAfter;
+    }
+    const s = out.summary || {};
+    const compRet = (cEq - 1) * 100;
+    s.stake_mode = smode;
+    s.total_pnl_pct = +cumPct.toFixed(4);
+    s.comp_return_pct = +compRet.toFixed(2);
+    s.comp_max_dd_pct = +cMdd.toFixed(2);
+    s.max_dd_pct = +maxDd.toFixed(4);
+    s.comp_calmar = cMdd > 1e-6 ? +(compRet / cMdd).toFixed(2) : (compRet > 0 ? 99 : 0);
+    s.simple_calmar = maxDd > 1e-6 ? +(cumPct / maxDd).toFixed(2) : (cumPct > 0 ? 99 : 0);
+    if (curve.length) s.avg_stake_pct = +(stakeSum / curve.length).toFixed(2);
+    if (s.exp_obs_cnt > 0) {
+      s.total_exp_pct = +cumExp.toFixed(4);
+      s.luck_gap_pct = +(cumPct - cumExp).toFixed(4);
+    }
+    const openRows = (out.rows || []).filter(r => r.realized_pnl_unit == null);
+    s.open_stake_pct = +openRows.reduce((a, r) => a + _effStake(r.actual_stake_pct || r.rec_kelly_pct, smode).pct, 0).toFixed(3);
+    out.summary = s;
+    return out;
+  }
+
   window.fetch = async function (input, init) {
     const urlStr = typeof input === 'string' ? input : (input && input.url) || '';
     const m = urlStr.match(/(?:^|\/)api\/([^?#]+)(?:\?(.*))?$/);
@@ -78,10 +207,15 @@
     const ep = m[1];
     const params = new URLSearchParams(m[2] || '');
     try {
-      if (ep === 'overview') return _jsonResp(await _loadStaticJson('data/overview.json'));
-      if (ep === 'live_ledger') return _jsonResp(await _loadStaticJson('data/live_ledger.json'));
+      const forceReload = params.get('refresh') === '1' || params.get('_force') === '1';
+      if (ep === 'overview') return _jsonResp(await _loadStaticJson('data/overview.json', { force: forceReload }));
+      if (ep === 'live_ledger') {
+        const base = await _loadStaticJson('data/live_ledger.json', { force: forceReload });
+        const smode = (params.get('stake_mode') || 'tier').toLowerCase();
+        return _jsonResp(_recalcLedgerForStakeMode(base, smode));
+      }
       if (ep === 'radar_feed') {
-        const base = await _loadStaticJson('data/radar_feed.json');
+        const base = await _loadStaticJson('data/radar_feed.json', { force: forceReload });
         const allItems = base.items || [];
         const fk = (params.get('filter') || 'all').toLowerCase();
         const mk = (params.get('mkt') || 'all').toLowerCase();
@@ -105,7 +239,8 @@
           return true;
         });
         const st = Object.assign({}, base.stats || {}, _calcStats(filtered));
-        return _jsonResp(Object.assign({}, base, { stats: st, items: filtered.slice(0, lim) }));
+        const dm = _enrichDaemonFreshness(base.daemon || {});
+        return _jsonResp(Object.assign({}, base, { daemon: dm, stats: st, items: filtered.slice(0, lim) }));
       }
       return _jsonResp({ error: '静态公开模式已禁用该操作' }, 403);
     } catch (e) {
