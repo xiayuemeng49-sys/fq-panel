@@ -153,12 +153,7 @@ table.dt tr.hl{background:var(--brand-soft)}
     </div>
   </div>
   <div class="header-tools">
-    <select id="engineSelect" title="切换波胆概率内核（默认 K3T=条件ν+双均值对齐+|AH|平局倾斜+兜底截距；保留 K5/旧基准 K0/经典DC 可回退对照）" style="padding:5px 9px;font-size:12px;border-radius:9px">
-      <option value="com_biv_k3t">🎯 条件 COM-Biv K3T (默认 · 均值对齐+平局倾斜+兜底)</option>
-      <option value="com_biv_k5">🧪 条件 COM-Biv K5 (对照 · 均值对齐+平局倾斜)</option>
-      <option value="com_biv">📦 旧基准 K0 (固定ν=1.08 COM-Biv)</option>
-      <option value="classic_dc">📐 经典 Dixon-Coles (-0.08)</option>
-    </select>
+    <span class="badge info" title="唯一定型波胆主核 K3T（条件ν+双均值对齐+|AH|平局倾斜+低返还兜底截距，跨年 17.5 万场及三时点实证）" style="padding:5px 10px;font-size:12px">🎯 COM-Biv K3T 定型核</span>
     <span class="pill-iso">零写主库 · 交易锁单以 v5.3.4 为准</span>
     <a class="hbtn" id="btnRadarLink" href="http://127.0.0.1:18765/" target="_blank" rel="noopener">↗ 打开 v5.3.4 主看板 (:18765)</a>
     <button class="hbtn" id="btnTheme" type="button">☀ 浅色/深色</button>
@@ -375,7 +370,7 @@ let state = {
   dirData: null, filter: 'all', selectedIdx: 0, lastProfile: null,
   v534Loaded: false, histLoaded: false, histData: null, snapCache: {}, activeSnapDate: '',
   days: [], today: '', activeDate: '', viewMode: 'daily', customDirPath: '', syncTimer: null,
-  engine: localStorage.getItem('profile_panel_engine_v2') || 'com_biv_k3t',
+  engine: 'com_biv_k3t',
 };
 
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
@@ -395,31 +390,6 @@ $('#btnTheme').onclick = () => {
   document.body.classList.toggle('theme-light');
   localStorage.setItem('profile_panel_theme', document.body.classList.contains('theme-light') ? 'light' : 'dark');
 };
-
-// Engine selector
-if($('#engineSelect')){
-  $('#engineSelect').value = state.engine;
-  $('#engineSelect').onchange = () => {
-    state.engine = $('#engineSelect').value;
-    localStorage.setItem('profile_panel_engine_v2', state.engine);
-    state.v534Loaded = false;
-    state.snapCache = {};
-    if(state.viewMode === 'dir' && state.customDirPath){
-      loadDir(state.customDirPath, true);
-    }else if(state.activeDate){
-      loadDay(state.activeDate, true);
-    }
-    if(!$('#tab-v534').classList.contains('hidden')) loadV534();
-    if(!$('#tab-hist').classList.contains('hidden')) loadHistory();
-    const engNames = {
-      com_biv_k3t: '条件 COM-Biv K3T (默认)',
-      com_biv_k5: '条件 COM-Biv K5 (对照)',
-      com_biv: '旧基准 K0 (固定ν=1.08)',
-      classic_dc: '经典 Dixon-Coles (-0.08)',
-    };
-    toast('已切换内核：' + (engNames[state.engine] || state.engine));
-  };
-}
 
 // Main tabs
 $$('.tabs > .tab').forEach(btn => btn.onclick = () => {
@@ -585,8 +555,10 @@ function renderProfileHtml(prof){
         </tbody></table></div></div>`);
     }
     if(ahLc){
-      parts.push(`<div class="box"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>多档 AH 零抽水净胜校验（${ahLc.n_ah_lines} 档）</b><span class="badge ${ahLc.divergent?'warn':'ok'}">Δ净胜 ${ahLc.delta_exp_margin>=0?'+':''}${ahLc.delta_exp_margin}</span></div>
-        <div class="muted" style="line-height:1.8">市场净胜期望 <b>${ahLc.mkt_exp_margin>=0?'+':''}${ahLc.mkt_exp_margin}</b> vs 模型 <b>${ahLc.model_exp_margin>=0?'+':''}${ahLc.model_exp_margin}</b><br>主净胜≥2：市场 ${ahLc.mkt_h_ge2_pct}% / 模型 ${ahLc.model_h_ge2_pct}% ｜ 客净胜≥2：市场 ${ahLc.mkt_a_ge2_pct}% / 模型 ${ahLc.model_a_ge2_pct}%<br>零抽水方程残差 ${ahLc.zero_vig_rms_residual}${ahLc.edge_err_1x2!=null?` ｜ 1X2 边缘差 ${(ahLc.edge_err_1x2*100).toFixed(1)}pp`:''}</div></div>`);
+      const idNote = (ahLc.identifiable === false) ? ' · 深盘欠定(按档位概率校验)' : '';
+      const maxDiffTxt = (ahLc.max_line_prob_diff_pp != null) ? ` ｜ 最大档位概率差 ${ahLc.max_line_prob_diff_pp}pp` : '';
+      parts.push(`<div class="box"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>多档 AH 零抽水净胜校验（${ahLc.n_ah_lines} 档${idNote}）</b><span class="badge ${ahLc.divergent?'warn':'ok'}">Δ净胜 ${ahLc.delta_exp_margin>=0?'+':''}${ahLc.delta_exp_margin}</span></div>
+        <div class="muted" style="line-height:1.8">市场净胜期望 <b>${ahLc.mkt_exp_margin>=0?'+':''}${ahLc.mkt_exp_margin}</b> vs 模型 <b>${ahLc.model_exp_margin>=0?'+':''}${ahLc.model_exp_margin}</b>${maxDiffTxt}<br>主净胜≥2：市场 ${ahLc.mkt_h_ge2_pct}% / 模型 ${ahLc.model_h_ge2_pct}% ｜ 客净胜≥2：市场 ${ahLc.mkt_a_ge2_pct}% / 模型 ${ahLc.model_a_ge2_pct}%<br>零抽水方程残差 ${ahLc.zero_vig_rms_residual}${ahLc.edge_err_1x2!=null?` ｜ 1X2 边缘差 ${(ahLc.edge_err_1x2*100).toFixed(1)}pp`:''}</div></div>`);
     }
     if(parts.length){
       ladderCmpHtml = `<div class="sec"><h3>🧮 多档去水非参数边缘交叉校验（纯只读诊断，不改尖端主模型）</h3><div class="${parts.length>1?'two-col':''}">${parts.join('')}</div></div>`;
@@ -594,13 +566,7 @@ function renderProfileHtml(prof){
   }
 
   const engMeta = po.score_engine_meta || {};
-  const engBadge = engMeta.engine === 'classic_dc'
-    ? `<span class="badge">经典DC ρ=${engMeta.rho ?? -0.08}</span>`
-    : engMeta.engine === 'com_biv_k3t'
-      ? `<span class="badge info" title="默认波胆主核 K3T（条件ν+双均值对齐+|AH|平局倾斜+低返还兜底截距，零侵入 v5.3.4）">K3T ν=${engMeta.nu ?? '—'} θ=${engMeta.draw_theta ?? 0}${engMeta.anchor_fallback ? ' · FB' : ''}</span>`
-      : engMeta.engine === 'com_biv_k5'
-        ? `<span class="badge warn" title="只读对照核 K5（无低返还兜底截距）">K5 ν=${engMeta.nu ?? '—'} θ=${engMeta.draw_theta ?? 0}</span>`
-        : `<span class="badge" title="旧默认基准 K0（固定ν=1.08，保留回退对照）">旧K0 ν=${engMeta.nu ?? 1.08} λ3=${engMeta.lam3 ?? 0.04}</span>`;
+  const engBadge = `<span class="badge info" title="唯一定型波胆主核 K3T（条件ν+双均值对齐+|AH|平局倾斜+低返还兜底截距，零侵入 v5.3.4）">K3T ν=${engMeta.nu ?? '—'} θ=${engMeta.draw_theta ?? 0}${engMeta.anchor_fallback ? ' · FB' : ''}</span>`;
   const predMeta = po.predictability || {};
   const predBadgeCls = predMeta.level === 'high_variance' ? 'warn' : (predMeta.level === 'concentrated' ? 'ok' : 'info');
   const predBadge = predMeta.label
@@ -739,6 +705,19 @@ window.openSimilarForCurrent = function(){
   if(!prof || !prof.poisson){ toast('暂无可检索场次'); return; }
   const po = prof.poisson;
   const mt = prof.meta || {};
+  const ahCand = (po.calc_ah != null) ? Number(po.calc_ah)
+    : ((prof.ah && prof.ah.calc_ll != null) ? Number(prof.ah.calc_ll)
+    : ((prof.ah && prof.ah.ll != null) ? Number(prof.ah.ll)
+    : (po.fair_ah != null ? Number(po.fair_ah) : null)));
+  const ouCand = (po.ou_line != null) ? Number(po.ou_line)
+    : ((prof.ou && prof.ou.ll != null) ? Number(prof.ou.ll)
+    : (po.fair_ou != null ? Number(po.fair_ou) : null));
+  const fbFlag = Boolean(
+    prof.anchor_fallback
+    || po.anchor_fallback
+    || (po.score_engine_meta && po.score_engine_meta.anchor_fallback)
+    || String(prof.model_mode || '').includes('次级低返还')
+  );
   _simState = {
     lh: Number(po.lh),
     la: Number(po.la),
@@ -747,8 +726,9 @@ window.openSimilarForCurrent = function(){
     away: String(mt.away || '客队'),
     before: String(mt.kickoff || ''),
     mid: String(prof.mid || mt.mid || ''),
-    ah: (prof.ah && prof.ah.ll != null) ? Number(prof.ah.ll) : (po.fair_ah != null ? Number(po.fair_ah) : null),
-    ou: (prof.ou && prof.ou.ll != null) ? Number(prof.ou.ll) : (po.fair_ou != null ? Number(po.fair_ou) : null),
+    ah: ahCand,
+    ou: ouCand,
+    fb: fbFlag,
     scope: 'auto',
     tol: 0.15,
   };
@@ -779,6 +759,7 @@ async function fetchAndRenderSimilar(){
     if(s.mid) qs.set('mid', s.mid);
     if(s.ah != null && Number.isFinite(s.ah)) qs.set('ah', String(s.ah));
     if(s.ou != null && Number.isFinite(s.ou)) qs.set('ou', String(s.ou));
+    if(s.fb) qs.set('fb', '1');
     const d = await apiFetch('/api/similar?' + qs).then(async r => {
       const j = await r.json(); if(!r.ok) throw new Error(j.error || '检索失败'); return j;
     });
@@ -1249,7 +1230,7 @@ async function loadV534(){
       const pnlColor = r.realized_pnl_unit == null ? 'var(--muted)' : (r.realized_pnl_unit > 0 ? 'var(--green)' : (r.realized_pnl_unit < 0 ? 'var(--danger)' : 'var(--amber)'));
       const clv = r.realized_clv != null ? `${(r.realized_clv*100)>=0?'+':''}${(r.realized_clv*100).toFixed(1)}%` : '—';
       const rec3 = po ? po.rec3.map(x => `${x.score}(${x.prob_pct.toFixed(0)}%)`).join(' / ') : '—';
-      return `<tr style="cursor:${po?'pointer':'default'}" onclick="${po ? `openLambdaModal(${po.lh},${po.la},${r.mkt==='asia'&&r.rec_line!=null?r.rec_line:'null'},${r.mkt==='ou'&&r.rec_line!=null?r.rec_line:'null'},'${esc(r.home_team)} vs ${esc(r.away_team)} (${esc(r.league)})')` : ''}">
+      return `<tr style="cursor:${po?'pointer':'default'}" onclick="${po ? `openLambdaModal(${po.lh},${po.la},${r.mkt==='asia'&&r.rec_line!=null?r.rec_line:'null'},${r.mkt==='ou'&&r.rec_line!=null?r.rec_line:'null'},'${esc(r.home_team)} vs ${esc(r.away_team)} (${esc(r.league)})','${esc(r.match_time||'')}','${esc(r.league||'')}','${esc(r.match_id||'')}')` : ''}">
         <td>${esc((r.match_time||'').slice(5,16))}</td>
         <td>${esc(r.league)}</td>
         <td><b>${esc(r.home_team)}</b> vs <b>${esc(r.away_team)}</b></td>
@@ -1385,8 +1366,7 @@ window.selectSnapDate = async function(dateStr){
     state.snapCache[dateStr] = data;
     const hs = data.hit_summary || {};
     const srcs = (data.sources_used && data.sources_used.length) ? ` · 来源 ${data.sources_used.join('+')}` : '';
-    const engShort = { com_biv_k3t: 'K3T(默认)', com_biv_k5: 'K5(对照)', com_biv: '旧K0', classic_dc: '经典DC' }[state.engine] || state.engine;
-    $('#snapMetaTxt').textContent = `${data.date} (${data.weekday || ''}) · 内核 ${engShort} · 不区分赛池 共 ${data.n_total} 场（已完场 ${hs.n_finished || 0} 场）${srcs}`;
+    $('#snapMetaTxt').textContent = `${data.date} (${data.weekday || ''}) · K3T 定型核 · 不区分赛池 共 ${data.n_total} 场（已完场 ${hs.n_finished || 0} 场）${srcs}`;
     const top3CiTxt = (Array.isArray(hs.top3_wilson_95) && hs.top3_wilson_95.length === 2)
       ? `95%CI [${hs.top3_wilson_95[0]}%, ${hs.top3_wilson_95[1]}%]`
       : '基准理论约 12.7% / 33.0%';
@@ -1515,14 +1495,15 @@ $('#btnClearUnpinned').onclick = async () => {
   loadHistory();
 };
 
-window.openLambdaModal = async function(lh, la, ah, ou, title){
+window.openLambdaModal = async function(lh, la, ah, ou, title, kickoff, league, mid){
   const qs = new URLSearchParams({ lh, la, engine: state.engine });
   if(ah !== null) qs.set('ah', ah);
   if(ou !== null) qs.set('ou', ou);
   const po = await apiFetch('/api/score_from_lambda?' + qs).then(r => r.json());
   const fakeProf = {
+    mid: String(mid || ''),
     model_mode: 'v5.3.4 纯亚洲尖端 λ 只读展开',
-    meta: { cp_no: '账本对照', league: '', kickoff: '', home: title.split(' vs ')[0] || title, away: (title.split(' vs ')[1] || '').split(' (')[0] || '' },
+    meta: { cp_no: '账本对照', mid: String(mid || ''), league: String(league || ''), kickoff: String(kickoff || ''), home: title.split(' vs ')[0] || title, away: (title.split(' vs ')[1] || '').split(' (')[0] || '' },
     gate: { status: 'PASS', violations: [], soft_warnings: [] },
     consistency: { structure: '基于 v5.3.4 账本记录之纯亚洲尖端 λH/λA 生成' },
     poisson: po, dLam: 0, dDelta: 0, alerts: [], core_books: [], v534_picks: [],
