@@ -566,7 +566,7 @@ function renderProfileHtml(prof){
   }
 
   const engMeta = po.score_engine_meta || {};
-  const engBadge = `<span class="badge info" title="唯一定型波胆主核 K3T（条件ν+双均值对齐+|AH|平局倾斜+低返还兜底截距，零侵入 v5.3.4）">K3T ν=${engMeta.nu ?? '—'} θ=${engMeta.draw_theta ?? 0}${engMeta.anchor_fallback ? ' · FB' : ''}</span>`;
+  const engBadge = `<span class="badge info" title="唯一定型波胆主核 K3T（条件ν+双均值对齐+|AH|平局倾斜+Λ双进倾斜+低返还兜底截距，零侵入 v5.3.4）">K3T ν=${engMeta.nu ?? '—'} θ=${engMeta.draw_theta ?? 0} β=${engMeta.btts_theta ?? 0}${engMeta.anchor_fallback ? ' · FB' : ''}</span>`;
   const predMeta = po.predictability || {};
   const predBadgeCls = predMeta.level === 'high_variance' ? 'warn' : (predMeta.level === 'concentrated' ? 'ok' : 'info');
   const predBadge = predMeta.label

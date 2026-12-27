@@ -112,9 +112,11 @@
     const eng = 'com_biv_k3t';
     const MAXG = _matrixSizeJs(lh, la);
     const isFb = Boolean(anchorFallback);
-    let nuRaw = 1.0868 - 0.0738 * ((lh + la) - 2.7);
+    const lam0 = lh + la;
+    let nuRaw = 1.0868 - 0.0738 * (lam0 - 2.7);
     if (isFb) nuRaw -= 0.16;
     const nu = Math.min(1.25, Math.max(0.72, nuRaw));
+    const bttsTheta = Math.max(-0.35, Math.min(0.35, -0.09 * (lam0 - 2.7)));
     let drawTheta = 0.0;
     if (calcAh != null && Number.isFinite(Number(calcAh))) {
       const zAh = Math.tanh((Math.abs(Number(calcAh)) - 0.875) / 0.5);
@@ -152,6 +154,12 @@
       const d20 = mat[2][0] * cb, d02 = mat[0][2] * cb;
       mat[2][0] -= d20; mat[2][1] += d20 * 0.70; mat[2][2] += d20 * 0.30;
       mat[0][2] -= d02; mat[1][2] += d02 * 0.70; mat[2][2] += d02 * 0.30;
+      if (Math.abs(bttsTheta) > 1e-9) {
+        const bfac = Math.exp(bttsTheta);
+        for (let h = 1; h <= MAXG; h++) {
+          for (let a = 1; a <= MAXG; a++) mat[h][a] *= bfac;
+        }
+      }
       if (Math.abs(drawTheta) > 1e-9) {
         const fac = Math.exp(drawTheta);
         for (let k = 0; k <= MAXG; k++) mat[k][k] *= fac;
@@ -191,7 +199,7 @@
       mat: cur.mat,
       meta: {
         engine: eng, nu: +nu.toFixed(4), lam3: +cur.lam3.toFixed(4), rho: +cur.rLoc.toFixed(4), comeback: cb,
-        draw_theta: +drawTheta.toFixed(4), anchor_fallback: isFb,
+        draw_theta: +drawTheta.toFixed(4), btts_theta: +bttsTheta.toFixed(4), anchor_fallback: isFb,
         mean_aligned: alignErr <= 2e-4, align_err: +alignErr.toFixed(6),
       },
     };
@@ -385,7 +393,7 @@
       goalGuidance.push(`⚠ 高离散厚尾场（≥4球 ${pGe4Pct.toFixed(1)}% · 3席波胆仅覆 ${top3CoverPct.toFixed(1)}% · 50%覆盖需 ${n50Scores} 席${htTxt}）：单点波胆命中率天然偏低，宜侧重宽总球区间/尾档`);
     }
     const fbNote = meta.anchor_fallback ? ' · 低返还兜底截距生效' : '';
-    goalGuidance.push(`条件 COM-Biv K3T（ν=${meta.nu.toFixed(3)}, θ=${(meta.draw_theta || 0) >= 0 ? '+' : ''}${(meta.draw_theta || 0).toFixed(3)}, 双均值对齐${fbNote}）：总球离散比 ${disp.toFixed(2)}，动态校准高球厚尾与平局结构`);
+    goalGuidance.push(`条件 COM-Biv K3T（ν=${meta.nu.toFixed(3)}, θ=${(meta.draw_theta || 0) >= 0 ? '+' : ''}${(meta.draw_theta || 0).toFixed(3)}, β=${(meta.btts_theta || 0) >= 0 ? '+' : ''}${(meta.btts_theta || 0).toFixed(3)}, 双均值对齐${fbNote}）：总球离散比 ${disp.toFixed(2)}，动态校准高球厚尾、平局与双进结构`);
     // 公平主盘
     const fairAh = Math.round((la - lh) * 4) / 4;
     const fairOu = Math.round(expG * 4) / 4;
