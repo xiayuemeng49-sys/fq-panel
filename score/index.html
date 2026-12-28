@@ -140,7 +140,7 @@ table.dt tr.hl{background:var(--brand-soft)}
 .modal{background:var(--card);border:1px solid var(--line);border-radius:12px;max-width:860px;width:100%;max-height:86vh;overflow:auto;padding:16px 18px}
 .hidden{display:none!important}
 </style>
-<script>window.__PUBLIC_CONFIG__={"public_readonly": true, "radar_url": "../radar/"};</script>
+<script>window.__PUBLIC_CONFIG__={"public_readonly": true, "radar_url": "../radar/", "jcbd_url": "../jcbd/"};</script>
 <script src="static_score_engine.js"></script>
 </head>
 <body>
@@ -1530,6 +1530,13 @@ if(PUB_CFG.public_readonly){
       rl.textContent = '↗ 打开 v5.3.4 主看板';
     }else{
       rl.classList.add('hidden');
+    }
+    if(PUB_CFG.jcbd_url && rl.parentNode){
+      const jlnk = document.createElement('a');
+      jlnk.className = 'hbtn';
+      jlnk.href = PUB_CFG.jcbd_url;
+      jlnk.textContent = '🏆 竞彩/北单';
+      rl.parentNode.insertBefore(jlnk, rl);
     }
   }
 }
