@@ -15,45 +15,257 @@ concurrency:
 
 jobs:
   sync:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
 
-      - name: Sync public static bundle from HF Space
+      - name: Sync and validate public static bundle from HF Space
+        id: sync_hf
         run: |
-          pip install -q huggingface_hub
-          python -c "
-          import os, shutil
+          pip install --no-cache-dir --only-binary=:all: -q "huggingface_hub==2.8.0"
+          python - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import re
+          import shutil
+          import sys
           from pathlib import Path
-          from huggingface_hub import snapshot_download
-          src = Path(snapshot_download(repo_id='ab102356/football-quant-panel', repo_type='space', local_dir='/tmp/hf_static'))
-          root = Path('.')
-          for item in ('index.html', 'radar', 'score', 'jcbd'):
-              dst = root / item
-              if dst.is_dir(): shutil.rmtree(dst)
-              elif dst.is_file(): dst.unlink()
+          from huggingface_hub import HfApi, snapshot_download
+
+          REPO_ID = "ab102356/football-quant-panel"
+          MIRROR_ITEMS = ("index.html", "radar", "score", "jcbd")
+          ALLOWED_EXTS = {
+              ".html", ".js", ".css", ".json",
+              ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".txt",
+          }
+          REQUIRED_FILES = (
+              "index.html",
+              "radar/index.html",
+              "radar/static_radar_shim.js",
+              "radar/data/overview.json",
+              "radar/data/radar_feed.json",
+              "radar/data/live_ledger.json",
+              "score/index.html",
+              "score/static_score_engine.js",
+              "score/data/days.json",
+              "score/data/history.json",
+              "score/data/knn_compact.json",
+              "score/data/v534_recent.json",
+              "score/data/league_calibration_com_biv_k3t.json",
+              "jcbd/index.html",
+              "jcbd/data/jcbd_index.json",
+              "jcbd/data/jcbd_picks.json",
+          )
+
+          def _reject_non_finite(token: str):
+              raise ValueError(f"Non-standard JSON constant disallowed in browser JSON.parse: {token}")
+
+          def strict_loads(raw: str):
+              return json.loads(raw, parse_constant=_reject_non_finite)
+
+          def parse_ts(raw: str | None) -> dt.datetime | None:
+              if not isinstance(raw, str):
+                  return None
+              s = raw.strip()
+              for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+                  try:
+                      return dt.datetime.strptime(s, fmt)
+                  except ValueError:
+                      continue
+              return None
+
+          def extract_timestamps(base: Path) -> dict[str, dt.datetime | None]:
+              out: dict[str, dt.datetime | None] = {}
+              idx_path = base / "index.html"
+              if idx_path.is_file():
+                  m = re.search(r"数据更新于\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?)", idx_path.read_text(encoding="utf-8"))
+                  out["index_html"] = parse_ts(m.group(1)) if m else None
+              else:
+                  out["index_html"] = None
+
+              def read_json(rel: str):
+                  p = base / rel
+                  return strict_loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+
+              ji = read_json("jcbd/data/jcbd_index.json")
+              out["jcbd_updated_at"] = parse_ts(ji.get("updated_at") if isinstance(ji, dict) else None)
+
+              sd = read_json("score/data/days.json")
+              sync_obj = sd.get("sync") if isinstance(sd, dict) else None
+              out["score_last_finished"] = parse_ts(sync_obj.get("last_finished") if isinstance(sync_obj, dict) else None)
+
+              rf = read_json("radar/data/radar_feed.json")
+              dm = rf.get("daemon") if isinstance(rf, dict) else None
+              out["radar_last_cycle_end"] = parse_ts(dm.get("last_cycle_end") if isinstance(dm, dict) else None)
+              return out
+
+          def validate_bundle(src: Path) -> None:
+              for rel in REQUIRED_FILES:
+                  p = src / rel
+                  if p.is_symlink() or not p.is_file() or p.stat().st_size == 0:
+                      raise RuntimeError(f"Missing or empty required file in staging: {rel}")
+
+              for item in MIRROR_ITEMS:
+                  target = src / item
+                  if target.is_symlink() or not target.exists():
+                      raise RuntimeError(f"Missing or symlinked mirror root in staging: {item}")
+                  entries = [target] if target.is_file() else list(target.rglob("*"))
+                  for p in entries:
+                      rel = p.relative_to(src)
+                      if p.is_symlink():
+                          raise RuntimeError(f"Disallowed symlink in staging: {rel}")
+                      if any(part.startswith(".") for part in rel.parts):
+                          raise RuntimeError(f"Disallowed hidden path in staging: {rel}")
+                      if p.is_dir():
+                          continue
+                      if not p.is_file():
+                          raise RuntimeError(f"Disallowed non-regular file in staging: {rel}")
+                      if p.suffix.lower() not in ALLOWED_EXTS:
+                          raise RuntimeError(f"Disallowed file extension in staging: {rel}")
+                      if p.suffix.lower() == ".json":
+                          try:
+                              strict_loads(p.read_text(encoding="utf-8"))
+                          except Exception as exc:
+                              raise RuntimeError(f"Invalid JSON in staging ({rel}): {exc}") from exc
+
+              # Cross-check core schema & shard references
+              ji = strict_loads((src / "jcbd/data/jcbd_index.json").read_text(encoding="utf-8"))
+              dates = ji.get("dates")
+              if not isinstance(dates, list) or not dates:
+                  raise RuntimeError("jcbd/data/jcbd_index.json has empty or invalid dates list")
+              for entry in dates:
+                  d = entry.get("date") if isinstance(entry, dict) else entry
+                  if not isinstance(d, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+                      raise RuntimeError(f"Invalid jcbd date key in index: {d!r}")
+                  if not (src / f"jcbd/data/days/{d}.json").is_file():
+                      raise RuntimeError(f"Missing jcbd day shard referenced by index: {d}")
+
+              sd = strict_loads((src / "score/data/days.json").read_text(encoding="utf-8"))
+              score_days = sd.get("days")
+              if not isinstance(score_days, list) or not score_days:
+                  raise RuntimeError("score/data/days.json has empty or invalid days list")
+              for entry in score_days:
+                  d = entry.get("date") if isinstance(entry, dict) else entry
+                  if not isinstance(d, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+                      raise RuntimeError(f"Invalid score date key in days.json: {d!r}")
+                  if not (src / f"score/data/days/{d}.json").is_file():
+                      raise RuntimeError(f"Missing score day shard referenced by days.json: {d}")
+
+              knn = strict_loads((src / "score/data/knn_compact.json").read_text(encoding="utf-8"))
+              if not isinstance(knn.get("rows"), list) or not knn["rows"]:
+                  raise RuntimeError("score/data/knn_compact.json has empty or invalid rows")
+
+              ll = strict_loads((src / "radar/data/live_ledger.json").read_text(encoding="utf-8"))
+              rf = strict_loads((src / "radar/data/radar_feed.json").read_text(encoding="utf-8"))
+              if not isinstance(ll.get("rows"), list) or not isinstance(rf.get("items"), list):
+                  raise RuntimeError("radar live_ledger/radar_feed missing expected list fields")
+
+          api = HfApi()
+          info = api.repo_info(repo_id=REPO_ID, repo_type="space")
+          hf_sha = info.sha or ""
+          if not re.fullmatch(r"[0-9a-f]{40}", hf_sha):
+              raise RuntimeError(f"Unexpected HF Space revision SHA: {hf_sha!r}")
+          print(f"Resolved HF Space {REPO_ID} revision: {hf_sha}")
+
+          stage_dir = Path("/tmp/hf_static")
+          if stage_dir.exists():
+              shutil.rmtree(stage_dir)
+          src = Path(
+              snapshot_download(
+                  repo_id=REPO_ID,
+                  repo_type="space",
+                  revision=hf_sha,
+                  local_dir=str(stage_dir),
+                  allow_patterns=["index.html", "radar/**", "score/**", "jcbd/**"],
+              )
+          )
+
+          validate_bundle(src)
+
+          root = Path(".")
+          cur_ts = extract_timestamps(root)
+          cand_ts = extract_timestamps(src)
+          print("Current timestamps:  ", {k: str(v) for k, v in cur_ts.items()})
+          print("Candidate timestamps:", {k: str(v) for k, v in cand_ts.items()})
+
+          missing_cand = [k for k, v in cand_ts.items() if v is None]
+          if missing_cand:
+              raise RuntimeError(f"Unparseable or missing candidate timestamps: {missing_cand}")
+
+          regressions = [
+              f"{k}: candidate={cand_ts[k]} < current={cur_ts[k]}"
+              for k in cand_ts
+              if cur_ts.get(k) is not None and cand_ts[k] < cur_ts[k]
+          ]
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          if regressions:
+              print("SKIP_SYNC: HF Space snapshot is older than current main:", "; ".join(regressions))
+              if gh_out:
+                  with open(gh_out, "a", encoding="utf-8") as f:
+                      f.write(f"hf_sha={hf_sha}\nshould_commit=false\n")
+              sys.exit(0)
+
+          # Validation & freshness passed: replace mirrored items from validated staging
+          for item in MIRROR_ITEMS:
               s = src / item
-              if s.is_dir(): shutil.copytree(s, dst)
-              elif s.is_file(): shutil.copy2(s, dst)
-          (root / '.nojekyll').write_text('', encoding='utf-8')
-          print('SYNCED OK:', sum(1 for p in root.rglob('*') if p.is_file() and '.git' not in p.parts), 'files')
-          "
+              dst = root / item
+              tmp_dst = root / f".tmp_sync_{item}"
+              if tmp_dst.is_dir():
+                  shutil.rmtree(tmp_dst)
+              elif tmp_dst.exists():
+                  tmp_dst.unlink()
+              if s.is_dir():
+                  shutil.copytree(s, tmp_dst)
+              else:
+                  shutil.copy2(s, tmp_dst)
+              if dst.is_dir():
+                  shutil.rmtree(dst)
+              elif dst.exists():
+                  dst.unlink()
+              tmp_dst.rename(dst)
+
+          (root / ".nojekyll").write_text("", encoding="utf-8")
+          total_files = sum(
+              1 for item in MIRROR_ITEMS
+              for p in ([root / item] if (root / item).is_file() else (root / item).rglob("*"))
+              if p.is_file()
+          )
+          print(f"SYNCED OK ({hf_sha[:8]}): {total_files} files")
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as f:
+                  f.write(f"hf_sha={hf_sha}\nshould_commit=true\n")
+          PY
 
       - name: Commit and push mirror
+        if: steps.sync_hf.outputs.should_commit == 'true'
+        env:
+          HF_SHA: ${{ steps.sync_hf.outputs.hf_sha }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
+          BASE_SHA="$(git rev-parse HEAD)"
+          git add -A -- index.html radar score jcbd .nojekyll
           if ! git diff --cached --quiet; then
-            git commit -m "sync static panel $(date -u +'%Y-%m-%d %H:%M UTC')"
-            if ! git push; then
-              git pull --rebase -X theirs origin main
-              git push
+            git commit -m "sync static panel $(date -u +'%Y-%m-%d %H:%M UTC') [hf:${HF_SHA:0:8}]"
+            if ! git push origin HEAD:main; then
+              if git fetch --depth=1 origin main; then
+                REMOTE_SHA="$(git rev-parse FETCH_HEAD)"
+                if [ "$REMOTE_SHA" != "$BASE_SHA" ]; then
+                  echo "Push skipped: origin/main advanced concurrently ($BASE_SHA -> $REMOTE_SHA, likely [direct] push)."
+                  exit 0
+                fi
+              fi
+              echo "Push failed for a non-race reason (auth, protection, or network error)." >&2
+              exit 1
             fi
           else
             echo "No changes to commit."
