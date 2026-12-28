@@ -1049,13 +1049,13 @@ async function loadLive() {
       const tipHeaders = d.curve.map(c => `#${c.seq} · ${c.date || ''} · ${c.league || ''} ${c.label || ''}`);
       const tipExtra = d.curve.map(c => `仓位 ${Number(c.stake_pct || 0).toFixed(1)}% (${c.stake_tier || ''}) | 当笔 ${c.pnl_pct >= 0 ? '+' : ''}${Number(c.pnl_pct || 0).toFixed(2)}% (${c.pnl_unit >= 0 ? '+' : ''}${Number(c.pnl_unit || 0).toFixed(2)}u)`);
       const legend = [
-        { label: '三档复利净值 %', color: cComp },
-        { label: '三档单利累计 %', color: cSimp },
+        { label: `${modePrefix}复利净值 %`, color: cComp },
+        { label: `${modePrefix}单利累计 %`, color: cSimp },
         ...(hasExp ? [{ label: '累计预期收益 %(CLV/EV)', color: cExp }] : []),
       ];
       const series = [
-        { name: '三档复利%', color: cComp, width: 2.6, areaColor: isLight ? 'rgba(10,92,71,.08)' : 'rgba(132,232,76,.10)', values: d.curve.map(c => c.comp_pct) },
-        { name: '三档单利%', color: cSimp, width: 2.0, values: d.curve.map(c => c.cum_pct) },
+        { name: `${modePrefix}复利%`, color: cComp, width: 2.6, areaColor: isLight ? 'rgba(10,92,71,.08)' : 'rgba(132,232,76,.10)', values: d.curve.map(c => c.comp_pct) },
+        { name: `${modePrefix}单利%`, color: cSimp, width: 2.0, values: d.curve.map(c => c.cum_pct) },
         ...(hasExp ? [{ name: '预期收益%', color: cExp, dashed: true, width: 1.9, values: d.curve.map(c => c.cum_exp_pct) }] : []),
       ];
       renderLineChart(
@@ -1160,7 +1160,7 @@ async function loadLive() {
       mSec.append(el('h3', `按月账本战绩表（盈利月 ${posM}/${d.monthly.length}）`));
       const mWrap = el('div', null, 'table-wrap');
       const mTbl = el('table');
-      mTbl.innerHTML = '<thead><tr><th>月份</th><th>笔数 (胜-走-负)</th><th>净胜率</th><th>平注 ROI</th><th>三档单利</th><th>三档复利</th><th>月内最大回撤</th><th>平均 CLV</th></tr></thead>';
+      mTbl.innerHTML = `<thead><tr><th>月份</th><th>笔数 (胜-走-负)</th><th>净胜率</th><th>平注 ROI</th><th>${escHtml(modePrefix)}单利</th><th>${escHtml(modePrefix)}复利</th><th>月内最大回撤</th><th>平均 CLV</th></tr></thead>`;
       const mtb = el('tbody');
       for (const m of d.monthly) {
         const tr = el('tr');
@@ -1205,7 +1205,7 @@ async function loadLive() {
 
       const lWrap = el('div', null, 'table-wrap');
       const lTbl = el('table');
-      lTbl.innerHTML = '<thead><tr><th>联赛</th><th>笔数 (胜-走-负)</th><th>净胜率</th><th>平注 ROI</th><th>三档单利</th><th>平均 CLV</th><th>样本评级</th></tr></thead>';
+      lTbl.innerHTML = `<thead><tr><th>联赛</th><th>笔数 (胜-走-负)</th><th>净胜率</th><th>平注 ROI</th><th>${escHtml(modePrefix)}单利</th><th>平均 CLV</th><th>样本评级</th></tr></thead>`;
       const ltb = el('tbody');
       const renderLeagueRows = () => {
         ltb.replaceChildren();
@@ -1249,7 +1249,7 @@ async function loadLive() {
     sec.append(el('h3', `逐笔成交流水（最近 ${d.rows.length} 条）`));
     const wrap = el('div', null, 'table-wrap');
     const tbl = el('table');
-    tbl.innerHTML = '<thead><tr><th>开赛/模式</th><th>比赛</th><th>方向/盘口</th><th>推荐→实成交水</th><th>滑点 / CLV</th><th>三档仓位</th><th>比分 / 盈亏</th></tr></thead>';
+    tbl.innerHTML = `<thead><tr><th>开赛/模式</th><th>比赛</th><th>方向/盘口</th><th>推荐→实成交水</th><th>滑点 / CLV</th><th>${escHtml(modePrefix)}仓位</th><th>比分 / 盈亏</th></tr></thead>`;
     const tb = el('tbody');
     for (const r of d.rows) {
       const tr = el('tr');
@@ -1268,7 +1268,7 @@ async function loadLive() {
       const stV = Number(r.actual_stake_pct || r.rec_kelly_pct || 0);
       const tdStake = el('td');
       const tCls = stV >= 1.99 ? 't-top' : (stV >= 1.49 ? 't-mid' : '');
-      const tLbl = stV >= 1.99 ? '顶级' : (stV >= 1.49 ? '强档' : '标准');
+      const tLbl = r.effective_stake_label || (stV >= 1.99 ? '顶级' : (stV >= 1.49 ? '强档' : '标准'));
       tdStake.append(el('span', `${stV.toFixed(1)}% ${tLbl}`, 'pc-stake' + (tCls ? ' ' + tCls : '')));
       const pnlP = r.realized_pnl_pct;
       const tdPnl = el('td', `${fmt(r.ft_score)} | ${pnlP != null ? ((pnlP >= 0 ? '+' : '') + fmtNum(pnlP, 2) + '%') : '未结算'}`);
@@ -2204,12 +2204,12 @@ setInterval(() => {
 }, 10000);
 setInterval(() => {
   if (document.hidden) return;
-  if (state.tab === 'ledger') loadLiveLedger();
+  if (state.tab === 'live') loadLive();
 }, 60000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   if (state.tab === 'radar') loadRadar(true);
-  else if (state.tab === 'ledger') loadLiveLedger();
+  else if (state.tab === 'live') loadLive();
 });
 </script>
 </body>

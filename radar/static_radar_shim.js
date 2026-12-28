@@ -70,16 +70,19 @@
 
   function _calcStats(arr) {
     const dist = { win: 0, half_win: 0, push: 0, half_loss: 0, loss: 0 };
-    const settled = arr.filter(x => x.outcome !== 'open');
+    const settled = arr.filter(x => x.outcome !== 'open').sort((a, b) => {
+      const ta = String(a.match_time || a.placed_at || '').slice(0, 16);
+      const tb = String(b.match_time || b.placed_at || '').slice(0, 16);
+      if (ta !== tb) return ta < tb ? -1 : 1;
+      return Number(a.id || 0) - Number(b.id || 0);
+    });
     const open = arr.filter(x => x.outcome === 'open');
     for (const x of settled) if (dist[x.outcome] != null) dist[x.outcome]++;
     const nSet = settled.length;
     let pnlU = 0, pnlP = 0, clvSum = 0, clvN = 0;
     let cum = 0, pk = 0, mdd = 0, cEq = 1, cPk = 1, cMdd = 0;
-    // settled 需按时间升序算回撤与复利
-    const asc = [...settled].reverse();
     const byKo = [];
-    for (const x of asc) {
+    for (const x of settled) {
       const pu = Number(x.pnl_unit || 0), pp = Number(x.pnl_pct || 0);
       pnlU += pu; pnlP += pp;
       if (x.clv_pct != null) { clvSum += Number(x.clv_pct); clvN++; }
@@ -120,6 +123,14 @@
     };
   }
 
+  const STAKE_MODE_LABELS = {
+    tier: '实盘三档 1.0/1.5/2.0%',
+    two_tier: '两档精选 1.0/1.5%',
+    flat_10: '纯平注 1.0%',
+    flat_05: '纯平注 0.5%',
+    flat_15: '纯平注 1.5%',
+  };
+
   function _effStake(origPct, smode) {
     const kp = Number(origPct || 0);
     if (smode === 'flat_05') return { pct: 0.5, lbl: '纯平注 0.5%' };
@@ -129,19 +140,29 @@
     return { pct: kp, lbl: kp >= 1.99 ? '顶级档' : (kp >= 1.49 ? '强档' : '标准档') };
   }
 
+  function _parseDayMs(s) {
+    const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return null;
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+
   function _recalcLedgerForStakeMode(base, smode) {
     if (!smode || smode === 'tier' || !base || !Array.isArray(base.curve)) return base;
     const out = JSON.parse(JSON.stringify(base));
     const curve = out.curve || [];
     let cumPct = 0, cumExp = 0, peak = 0, maxDd = 0;
     let cEq = 1, cPk = 1, cMdd = 0, stakeSum = 0;
+    let compPeakDayMs = null, maxUwDays = 0;
     const byKo = [];
     for (const c of curve) {
       const tk = String(c.time || c.date || '').slice(0, 16);
       if (byKo.length && byKo[byKo.length - 1][0] === tk) byKo[byKo.length - 1][1].push(c);
       else byKo.push([tk, [c]]);
     }
-    for (const [, batch] of byKo) {
+    const monthBuckets = new Map();
+    const leagueBuckets = new Map();
+    const tierPnlPct = { '1.0': 0, '1.5': 0, '2.0': 0 };
+    for (const [tk, batch] of byKo) {
       const startEq = cEq;
       let batchDelta = 0;
       for (const c of batch) {
@@ -150,12 +171,20 @@
         batchDelta += startEq * (st.pct / 100) * pu;
       }
       const eqAfter = Math.max(0, startEq + batchDelta);
-      if (eqAfter >= cPk) cPk = eqAfter;
+      const dayMs = _parseDayMs(tk || (batch[0] && batch[0].date));
+      if (eqAfter >= cPk) {
+        cPk = eqAfter;
+        if (dayMs != null) compPeakDayMs = dayMs;
+      } else if (compPeakDayMs != null && dayMs != null) {
+        const uw = Math.floor((dayMs - compPeakDayMs) / 86400000);
+        if (uw > maxUwDays) maxUwDays = uw;
+      }
       const ddBatch = cPk > 1e-12 ? (cPk - eqAfter) / cPk * 100 : 0;
       cMdd = Math.max(cMdd, ddBatch);
       let runEq = startEq;
       for (const c of batch) {
         const origSt = Number(c.stake_pct || 0);
+        const origTk = origSt >= 1.99 ? '2.0' : (origSt >= 1.49 ? '1.5' : '1.0');
         const st = _effStake(origSt, smode);
         const pu = Number(c.pnl_unit || 0);
         const pp = st.pct * pu;
@@ -177,16 +206,65 @@
         c.cum_exp_pct = +cumExp.toFixed(4);
         c.dd_pct = +dd.toFixed(4);
         c.comp_dd_pct = +ddBatch.toFixed(4);
+        tierPnlPct[origTk] += pp;
+        const ym = String(c.time || c.date || '').slice(0, 7) || '未知';
+        if (!monthBuckets.has(ym)) monthBuckets.set(ym, []);
+        monthBuckets.get(ym).push({ st: st.pct, pu, pp });
+        const lg = String(c.league || '未分类联赛').trim() || '未分类联赛';
+        leagueBuckets.set(lg, (leagueBuckets.get(lg) || 0) + pp);
       }
       cEq = eqAfter;
     }
+
+    if (Array.isArray(out.tier_stats)) {
+      for (const ts of out.tier_stats) {
+        if (ts && ts.tier != null && tierPnlPct[String(ts.tier)] != null) {
+          ts.pnl_pct = +tierPnlPct[String(ts.tier)].toFixed(2);
+        }
+      }
+    }
+    if (Array.isArray(out.monthly)) {
+      for (const m of out.monthly) {
+        const arrM = monthBuckets.get(m.month) || [];
+        let spM = 0, eqM = 1, pkM = 1, mddM = 0;
+        for (const x of arrM) {
+          spM += x.pp;
+          eqM = Math.max(0, eqM * (1 + (x.st / 100) * x.pu));
+          if (eqM > pkM) pkM = eqM;
+          if (pkM > 1e-12) mddM = Math.max(mddM, (pkM - eqM) / pkM * 100);
+        }
+        m.simple_pct = +spM.toFixed(2);
+        m.comp_pct = +((eqM - 1) * 100).toFixed(2);
+        m.max_dd_pct = +mddM.toFixed(2);
+      }
+    }
+    if (Array.isArray(out.league_stats)) {
+      for (const lg of out.league_stats) {
+        const key = String(lg.league || '未分类联赛').trim() || '未分类联赛';
+        if (leagueBuckets.has(key)) lg.simple_pct = +leagueBuckets.get(key).toFixed(2);
+      }
+      out.league_stats.sort((a, b) => (Number(b.settled || 0) - Number(a.settled || 0)) || (Number(b.simple_pct || 0) - Number(a.simple_pct || 0)) || String(a.league || '').localeCompare(String(b.league || '')));
+    }
+    if (Array.isArray(out.rows)) {
+      for (const r of out.rows) {
+        const st = _effStake(r.actual_stake_pct || r.rec_kelly_pct, smode);
+        r.actual_stake_pct = +st.pct.toFixed(2);
+        r.effective_stake_label = st.lbl;
+        if (r.realized_pnl_unit != null) {
+          r.realized_pnl_pct = +(st.pct * Number(r.realized_pnl_unit || 0)).toFixed(4);
+        }
+      }
+    }
+
     const s = out.summary || {};
     const compRet = (cEq - 1) * 100;
     s.stake_mode = smode;
+    s.stake_mode_label = STAKE_MODE_LABELS[smode] || smode;
     s.total_pnl_pct = +cumPct.toFixed(4);
     s.comp_return_pct = +compRet.toFixed(2);
     s.comp_max_dd_pct = +cMdd.toFixed(2);
     s.max_dd_pct = +maxDd.toFixed(4);
+    s.max_uw_days = maxUwDays;
     s.comp_calmar = cMdd > 1e-6 ? +(compRet / cMdd).toFixed(2) : (compRet > 0 ? 99 : 0);
     s.simple_calmar = maxDd > 1e-6 ? +(cumPct / maxDd).toFixed(2) : (cumPct > 0 ? 99 : 0);
     if (curve.length) s.avg_stake_pct = +(stakeSum / curve.length).toFixed(2);
@@ -194,14 +272,22 @@
       s.total_exp_pct = +cumExp.toFixed(4);
       s.luck_gap_pct = +(cumPct - cumExp).toFixed(4);
     }
-    const openRows = (out.rows || []).filter(r => r.realized_pnl_unit == null);
-    s.open_stake_pct = +openRows.reduce((a, r) => a + _effStake(r.actual_stake_pct || r.rec_kelly_pct, smode).pct, 0).toFixed(3);
+    const openRowsSrc = Array.isArray(out.open_rows_summary)
+      ? out.open_rows_summary.map(r => Object.assign({}, r, { actual_stake_pct: +_effStake(r.actual_stake_pct || r.rec_kelly_pct, smode).pct.toFixed(2) }))
+      : (out.rows || []).filter(r => r.realized_pnl_unit == null);
+    s.open_stake_pct = +openRowsSrc.reduce((a, r) => a + Number(r.actual_stake_pct || 0), 0).toFixed(3);
+    const openByDay = new Map();
+    for (const r of openRowsSrc) {
+      const dk = String(r.match_time || r.placed_at || '').slice(0, 10) || 'unknown';
+      openByDay.set(dk, (openByDay.get(dk) || 0) + Number(r.actual_stake_pct || 0));
+    }
+    s.daily_open_max_pct = openByDay.size ? +Math.max(...openByDay.values()).toFixed(2) : 0;
     out.summary = s;
     return out;
   }
 
   window.fetch = async function (input, init) {
-    const urlStr = typeof input === 'string' ? input : (input && input.url) || '';
+    const urlStr = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
     const m = urlStr.match(/(?:^|\/)api\/([^?#]+)(?:\?(.*))?$/);
     if (!m) return _origFetch(input, init);
     const ep = m[1];
@@ -222,7 +308,8 @@
         const sg = (params.get('stage') || 'all').toLowerCase();
         const mo = (params.get('month') || 'all').trim();
         const q = (params.get('q') || '').trim().toLowerCase();
-        const lim = Math.max(1, Math.min(1000, Number(params.get('limit') || 300)));
+        const limRaw = Number(params.get('limit') || 300);
+        const lim = Number.isFinite(limRaw) ? Math.max(1, Math.min(1000, limRaw)) : 300;
         const filtered = allItems.filter(it => {
           if (fk === 'v52s' && it.grade !== 'V52-S') return false;
           if (fk === 'v52a' && it.grade !== 'V52-A') return false;
@@ -238,7 +325,35 @@
           }
           return true;
         });
-        const st = Object.assign({}, base.stats || {}, _calcStats(filtered));
+        const allMonths = Array.from(new Set(allItems.map(x => String(x.match_time || x.placed_at || '').slice(0, 7)).filter(s => s.length >= 7))).sort().reverse();
+        const filtMonths = Array.from(new Set(filtered.map(x => String(x.match_time || x.placed_at || '').slice(0, 7)).filter(s => s.length >= 7))).sort().reverse();
+        const monthlyBk = filtMonths.map(ym => {
+          const mArr = filtered.filter(x => String(x.match_time || x.placed_at || '').startsWith(ym));
+          const ms = _calcStats(mArr);
+          ms.month = ym;
+          ms.v52s_n = mArr.filter(x => x.grade === 'V52-S').length;
+          return ms;
+        });
+        const breakdown = {
+          v52s: _calcStats(filtered.filter(x => x.grade === 'V52-S')),
+          v52a: _calcStats(filtered.filter(x => x.grade === 'V52-A')),
+          asia: _calcStats(filtered.filter(x => x.mkt === 'asia')),
+          ou: _calcStats(filtered.filter(x => x.mkt === 'ou')),
+          early: _calcStats(filtered.filter(x => x.stage_group === 'early')),
+          mid: _calcStats(filtered.filter(x => x.stage_group === 'mid')),
+          late: _calcStats(filtered.filter(x => x.stage_group === 'late')),
+          tier_10: _calcStats(filtered.filter(x => Number(x.kelly_pct || 0) < 1.49)),
+          tier_15: _calcStats(filtered.filter(x => Number(x.kelly_pct || 0) >= 1.49 && Number(x.kelly_pct || 0) < 1.99)),
+          tier_20: _calcStats(filtered.filter(x => Number(x.kelly_pct || 0) >= 1.99)),
+          reversal: _calcStats(filtered.filter(x => x.reversal)),
+          non_reversal: _calcStats(filtered.filter(x => !x.reversal)),
+        };
+        const st = Object.assign({}, base.stats || {}, _calcStats(filtered), {
+          all_total: allItems.length,
+          months: allMonths,
+          monthly: monthlyBk,
+          breakdown,
+        });
         const dm = _enrichDaemonFreshness(base.daemon || {});
         return _jsonResp(Object.assign({}, base, { daemon: dm, stats: st, items: filtered.slice(0, lim) }));
       }
