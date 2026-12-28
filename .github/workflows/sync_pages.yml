@@ -33,7 +33,7 @@ jobs:
           from huggingface_hub import snapshot_download
           src = Path(snapshot_download(repo_id='ab102356/football-quant-panel', repo_type='space', local_dir='/tmp/hf_static'))
           root = Path('.')
-          for item in ('index.html', 'radar', 'score'):
+          for item in ('index.html', 'radar', 'score', 'jcbd'):
               dst = root / item
               if dst.is_dir(): shutil.rmtree(dst)
               elif dst.is_file(): dst.unlink()
