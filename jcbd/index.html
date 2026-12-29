@@ -228,7 +228,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
 .modal-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:flex-end}
 .foot{margin-top:22px;text-align:center;font-size:12px;color:var(--muted);padding-bottom:60px}
 </style>
-<script>window.__JCBD_CONFIG__={"index_url": "data/jcbd_index.json", "picks_url": "data/jcbd_picks.json", "day_url_tpl": "data/days/{date}.json", "data_url": "data/jcbd_board.json", "radar_url": "../radar/", "score_url": "../score/", "source_mode": "static", "hide_open_picks": false, "updated_at": "2026-12-29 18:03"};</script>
+<script>window.__JCBD_CONFIG__={"index_url": "data/jcbd_index.json", "picks_url": "data/jcbd_picks.json", "day_url_tpl": "data/days/{date}.json", "data_url": "data/jcbd_board.json", "radar_url": "../radar/", "score_url": "../score/", "source_mode": "static", "hide_open_picks": false, "updated_at": "2026-12-29 18:26"};</script>
 </head>
 <body>
 <header>
@@ -498,9 +498,13 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
   };
   const parseBjMs = (s) => {
     const raw = String(s || '').trim();
-    const m = raw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?/);
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
     if (!m) return NaN;
-    return Date.parse(`${m[1]}T${m[2]}:${m[3] || '00'}+08:00`);
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const hh = Number(m[4]), mm = Number(m[5]), ss = Number(m[6] || '0');
+    const chk = new Date(Date.UTC(y, mo - 1, d, hh, mm, ss));
+    if (chk.getUTCFullYear() !== y || chk.getUTCMonth() !== mo - 1 || chk.getUTCDate() !== d || chk.getUTCHours() !== hh || chk.getUTCMinutes() !== mm || chk.getUTCSeconds() !== ss) return NaN;
+    return Date.UTC(y, mo - 1, d, hh - 8, mm, ss);
   };
   const outcomeMeta = (o) => ({
     win: ['全赢', 'win'],
@@ -695,6 +699,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     if (p.pit_prematch !== true) return { ok: false, reason: '非赛前PIT' };
     if (p.anchor_fallback !== false) return { ok: false, reason: '低返还兜底(fb=1)' };
     const pl = m.play || {};
+    if (pl.deadline_pit_ok !== true || pl.deadline_crossed === true) return { ok: false, reason: pl.trade_block_reason || '外围快照晚于停售或缺少停售前时间戳' };
     if (pl.elig_ok !== true) return { ok: false, reason: pl.trade_block_reason || '未通过模型门禁' };
     if (pl.odds_pit_ok !== true) return { ok: false, reason: pl.trade_block_reason || '赔率时间缺失或非赛前PIT' };
     if (pl.tradeable !== true) return { ok: false, reason: pl.trade_block_reason || '已停售/不可入串' };
@@ -712,24 +717,48 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     return state.parlay.some((x) => String(x.mid) === String(mid) && x.label === label);
   }
 
-  function makeParlayBtnHtml(m, label, odds, probRaw, probPct, payoutPct, evPct, textAdd='+ 2串1') {
+  function bdSpStatusLabel(st) {
+    if (st === 'live') return '实时SP';
+    if (st === 'settled') return '开奖SP';
+    if (st === 'void') return '取消退票';
+    if (st === 'parse_error') return 'SP异常';
+    return '缺SP';
+  }
+
+  function makeParlayBtnHtml(m, label, odds, probRaw, probPct, payoutPct, evPct, textAdd='+ 2串1', isSingle=null) {
     const chk = canAddToParlay(m);
     if (!chk.ok) return '';
     const added = isLegInParlay(m.mid, label);
     const pr = probRaw != null ? probRaw : (Number(probPct || 0) / 100).toFixed(4);
     const pyNum = Number(payoutPct);
     const pyAttr = (Number.isFinite(pyNum) && pyNum > 0) ? String(pyNum) : '';
-    return `<button class="parlay-add ${added?'added':''}" data-add-parlay="1" data-mid="${esc(m.mid)}" data-label="${esc(label)}" data-odds="${odds}" data-probraw="${pr}" data-prob="${probPct}" data-payout="${pyAttr}" data-ev="${evPct}" type="button">${added?'✓ 已入串':textAdd}</button>`;
+    const singleAttr = isSingle === true ? '1' : (isSingle === false ? '0' : '');
+    return `<button class="parlay-add ${added?'added':''}" data-add-parlay="1" data-mid="${esc(m.mid)}" data-label="${esc(label)}" data-odds="${odds}" data-probraw="${pr}" data-prob="${probPct}" data-payout="${pyAttr}" data-ev="${evPct}" data-single="${singleAttr}" type="button">${added?'✓ 已入串':textAdd}</button>`;
   }
 
   function renderPlaySummaryBox(m) {
     const pl = m.play || {};
     const parts = [];
+    if (pl.profile_source === 'frozen_pre_deadline') {
+      parts.push(`<div class="play-row" style="color:var(--muted)"><span>🔒 <span class="tag a">停售前冻结快照</span> 采样于 ${esc(pl.profile_saved_at || '—')}（防停售后外围漂移穿越）</span></div>`);
+    }
+    const _mktSingle = (leg) => {
+      if (!leg) return null;
+      if (leg.market === 'spf' && pl.spf && typeof pl.spf.single === 'boolean') return pl.spf.single;
+      if (leg.market === 'rq' && pl.rq && typeof pl.rq.single === 'boolean') return pl.rq.single;
+      return null;
+    };
+    const _mktPitOk = (leg) => {
+      if (!leg) return false;
+      if (leg.market === 'spf') return Boolean(pl.spf && pl.spf.odds_pit_ok === true);
+      if (leg.market === 'rq') return Boolean(pl.rq && pl.rq.odds_pit_ok === true);
+      return false;
+    };
     if (pl.steady_leg) {
       const sl = pl.steady_leg;
       const tierTag = sl.tier === 'prime' ? '<span class="tag s">优质稳胆</span>' : '<span class="tag a">高胜率参考</span>';
       const hitBadge = sl.hit === true ? ' <span class="tag win">✓中</span>' : (sl.hit === false ? ' <span class="tag loss">✗未中</span>' : '');
-      const addBtn = makeParlayBtnHtml(m, sl.label, sl.odds, sl.prob_raw, sl.prob_pct, sl.payout_pct, sl.ev_pct, '+ 稳胆入串');
+      const addBtn = _mktPitOk(sl) ? makeParlayBtnHtml(m, sl.label, sl.odds, sl.prob_raw, sl.prob_pct, sl.payout_pct, sl.ev_pct, '+ 稳胆入串', _mktSingle(sl)) : '';
       parts.push(`
         <div class="play-row">
           <span>🛡️ ${tierTag} <b>${esc(sl.label)} @${fmtNum(sl.odds,2)}</b> · 胜率 <b>${fmtNum(sl.prob_pct,1)}%</b>(保守${fmtNum(sl.p_low_pct,1)}%) · EV <span class="${evCls(sl.ev_pct)}">${fmtSigned(sl.ev_pct,2,'%')}</span>${hitBadge}</span>
@@ -739,7 +768,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     if (pl.value_leg) {
       const vl = pl.value_leg;
       const hitBadge = vl.hit === true ? ' <span class="tag win">✓中</span>' : (vl.hit === false ? ' <span class="tag loss">✗未中</span>' : '');
-      const addBtn = makeParlayBtnHtml(m, vl.label, vl.odds, vl.prob_raw, vl.prob_pct, vl.payout_pct, vl.ev_pct, '+ 价值入串');
+      const addBtn = _mktPitOk(vl) ? makeParlayBtnHtml(m, vl.label, vl.odds, vl.prob_raw, vl.prob_pct, vl.payout_pct, vl.ev_pct, '+ 价值入串', _mktSingle(vl)) : '';
       parts.push(`
         <div class="play-row">
           <span>💎 <span class="tag win">保守正EV</span> <b>${esc(vl.label)} @${fmtNum(vl.odds,2)}</b> · 胜率 <b>${fmtNum(vl.prob_pct,1)}%</b>(pL ${fmtNum(vl.p_low_pct,1)}%) · 保守EV <span class="ev-pos">${fmtSigned(vl.cons_ev_pct,2,'%')}</span>${hitBadge}</span>
@@ -747,7 +776,19 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
         </div>`);
     }
     if (m.is_jc && !pl.steady_leg && !pl.value_leg && (pl.spf || pl.rq)) {
-      const reason = !pl.pit_prematch ? '非严格赛前PIT' : (pl.anchor_fallback ? '低返还兜底锚(fb=1)' : (m.jc_aborted ? '竞彩已取消/推迟' : '未达稳胆/保守正EV门禁'));
+      const reason = !pl.pit_prematch
+        ? '非严格赛前PIT'
+        : (pl.anchor_fallback
+          ? '低返还兜底锚(fb=1)'
+          : (m.jc_aborted
+            ? '竞彩已取消/推迟'
+            : (pl.deadline_crossed
+              ? '外围快照晚于竞彩停售时间'
+              : (pl.deadline_pit_ok === false
+                ? '外围快照缺少停售前时间戳'
+                : (pl.odds_pit_ok === false
+                  ? (pl.trade_block_reason || '赔率时间缺失或非赛前PIT')
+                  : '未达稳胆/保守正EV门禁')))));
       parts.push(`<div class="play-row" style="color:var(--muted)"><span>竞彩双轨空选：${esc(reason)}（不强凑单）</span></div>`);
     }
     if (pl.equiv_adv) {
@@ -774,14 +815,20 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     }
     if (pl.bd_rq) {
       const br = pl.bd_rq;
+      const bdTitle = Number(br.line) === 0 ? '北单不让球(0)' : `北单让(${esc(br.line_str)})`;
       const beSp = (br.breakeven_sp_single || []).map(x => x != null ? fmtNum(x, 2) : '—').join(' / ');
-      const spTxt = Array.isArray(br.sp) ? ` · 实开/估SP ${br.sp.map(x=>x!=null?Number(x).toFixed(2):'—').join('/')}` : '';
+      const spLbl = bdSpStatusLabel(br.sp_status);
+      const spTxt = (br.sp_status !== 'void' && Array.isArray(br.sp))
+        ? ` · ${spLbl} ${br.sp.map(x=>x!=null?Number(x).toFixed(2):'—').join('/')}`
+        : ` · ${spLbl}`;
       parts.push(`
         <div class="play-row" style="color:var(--muted)">
-          <span>北单让(${esc(br.line_str)}) 公平：<b>${br.probs_pct.map(x=>fmtNum(x,0)+'%').join(' / ')}</b> · 单关保本毛SP(0.65) <b>${beSp}</b>${esc(spTxt)}</span>
+          <span>${bdTitle} 公平：<b>${br.probs_pct.map(x=>fmtNum(x,0)+'%').join(' / ')}</b> · 单关保本毛SP(0.65) <b>${beSp}</b>${esc(spTxt)}</span>
         </div>`);
     } else if (pl.bd_rq_note) {
       parts.push(`<div class="play-row" style="color:var(--amber)"><span>⚠ ${esc(pl.bd_rq_note)}</span></div>`);
+    } else if (m.is_bd && (pl.bd_sp_status === 'void' || m.bd_sp_status === 'void')) {
+      parts.push(`<div class="play-row" style="color:var(--muted)"><span>北单：取消退票</span></div>`);
     }
     return parts.length ? `<div class="play-box">${parts.join('')}</div>` : '';
   }
@@ -851,14 +898,17 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     const officialParts = [];
     if (Array.isArray(m.jc_spf) && m.jc_spf.length === 3) {
       const rp = m.play && m.play.spf ? ` (返${fmtNum(m.play.spf.payout_pct,1)}%)` : '';
-      officialParts.push(`<span>竞彩胜平负${rp} <b>${m.jc_spf.map(x=>Number(x).toFixed(2)).join(' / ')}</b></span>`);
+      const sg = m.play && m.play.spf && m.play.spf.single === true ? ' <span class="tag win">单关</span>' : '';
+      officialParts.push(`<span>竞彩胜平负${rp}${sg} <b>${m.jc_spf.map(x=>Number(x).toFixed(2)).join(' / ')}</b></span>`);
     }
     if (m.jc_rq && Array.isArray(m.jc_rq.odds) && m.jc_rq.odds.length === 3) {
       const rp2 = m.play && m.play.rq ? ` (返${fmtNum(m.play.rq.payout_pct,1)}%)` : '';
-      officialParts.push(`<span>竞彩让球(${esc(m.jc_rq.line)})${rp2} <b>${m.jc_rq.odds.map(x=>Number(x).toFixed(2)).join(' / ')}</b></span>`);
+      const sg2 = m.play && m.play.rq && m.play.rq.single === true ? ' <span class="tag win">单关</span>' : '';
+      officialParts.push(`<span>竞彩让球(${esc(m.jc_rq.line)})${rp2}${sg2} <b>${m.jc_rq.odds.map(x=>Number(x).toFixed(2)).join(' / ')}</b></span>`);
     }
-    if (m.bd_handicap) {
-      officialParts.push(`<span>北单让球 <b>${esc(m.bd_handicap)}</b></span>`);
+    if (m.bd_handicap !== '' && m.bd_handicap != null) {
+      const bdTxt = String(m.bd_handicap) === '0' ? '北单不让球 (0)' : `北单让球 <b>${esc(m.bd_handicap)}</b>`;
+      officialParts.push(`<span>${bdTxt}</span>`);
     }
     const officialHtml = officialParts.length ? `<div class="jc-odds-line">${officialParts.join('')}</div>` : '';
 
@@ -989,7 +1039,10 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
       const cellParts = [];
       if (pl.steady_leg) cellParts.push(`<div>🛡️ <b>${esc(pl.steady_leg.short_label)}</b> @${fmtNum(pl.steady_leg.odds,2)} (${fmtNum(pl.steady_leg.prob_pct,0)}%)</div>`);
       if (pl.value_leg) cellParts.push(`<div>💎 <b>${esc(pl.value_leg.short_label)}</b> @${fmtNum(pl.value_leg.odds,2)} <span class="ev-pos">${fmtSigned(pl.value_leg.cons_ev_pct,1,'%')}</span></div>`);
-      if (!cellParts.length && pl.bd_rq) cellParts.push(`北单(${esc(pl.bd_rq.line_str)}) 0.65保本 ${(pl.bd_rq.breakeven_sp_single||[]).map(x=>x!=null?fmtNum(x,1):'—').join('/')}`);
+      if (!cellParts.length && pl.bd_rq) {
+        const bdTblLbl = Number(pl.bd_rq.line) === 0 ? '北单不让球(0)' : `北单(${esc(pl.bd_rq.line_str)})`;
+        cellParts.push(`${bdTblLbl} 0.65保本 ${(pl.bd_rq.breakeven_sp_single||[]).map(x=>x!=null?fmtNum(x,1):'—').join('/')}`);
+      }
       const playCell = cellParts.join('') || '<span style="color:var(--muted)">空选</span>';
       const rec3 = (p.rec3 || []).map((x) => `${x.score}(${fmtNum(x.prob_pct,0)}%)`).join(' / ') || '—';
       const scCell = m.ft_score ? `<span class="tag a">${esc(m.ft_score)}</span>` : (m.live_score ? `<span class="tag warn">${esc(m.live_score)}</span>` : 'vs');
@@ -1017,14 +1070,16 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
   function renderPlayDetailTables(m) {
     const pl = m.play || {};
     const blocks = [];
-    const buildMarketTbl = (title, payout, legs, mktPrefix, extraNote='') => {
+    const buildMarketTbl = (title, payout, legs, mktPrefix, extraNote='', isSingle=null, mktOddsPitOk=false) => {
       const trs = legs.map((lg) => {
         const legLbl = `${mktPrefix}·${lg.label}`;
         const warns = [];
         if (lg.rel_neg_warn) warns.push('<span class="tag rev">相对偏离低</span>');
         if (lg.deep_dog_warn) warns.push('<span class="tag warn">深盘大冷复核</span>');
         if (lg.hit === true) warns.push('<span class="tag win">✓中</span>');
-        const btn = makeParlayBtnHtml(m, legLbl, lg.odds, lg.prob_raw, lg.prob_pct, lg.payout_pct || payout, lg.ev_pct, '+串') || '—';
+        const btn = (mktOddsPitOk !== true)
+          ? '—'
+          : (makeParlayBtnHtml(m, legLbl, lg.odds, lg.prob_raw, lg.prob_pct, lg.payout_pct || payout, lg.ev_pct, '+串', isSingle) || '—');
         return `<tr>
           <td><b>${esc(lg.label)}</b> ${warns.join(' ')}</td>
           <td><b>${fmtNum(lg.odds,2)}</b></td>
@@ -1035,9 +1090,11 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
           <td>${btn}</td>
         </tr>`;
       }).join('');
+      const sgBadge = isSingle === true ? ' <span class="tag win">单关</span>' : '';
+      const pitBadge = mktOddsPitOk !== true ? ' <span class="tag warn">赔率非赛前PIT</span>' : '';
       return `
         <div>
-          <div style="font-size:12px;color:var(--muted);font-weight:700;margin-bottom:4px">${esc(title)}（本场返还率 ${fmtNum(payout,2)}%${extraNote}）</div>
+          <div style="font-size:12px;color:var(--muted);font-weight:700;margin-bottom:4px">${esc(title)}（本场返还率 ${fmtNum(payout,2)}%${extraNote}）${sgBadge}${pitBadge}</div>
           <table class="play-tbl">
             <thead><tr><th>选项</th><th>官方赔率</th><th>K3T概率(保守pL)</th><th>公平赔率</th><th>EV / 保守EV</th><th>相对官方偏离</th><th>2串1</th></tr></thead>
             <tbody>${trs}</tbody>
@@ -1045,11 +1102,13 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
         </div>`;
     };
     if (pl.spf && Array.isArray(pl.spf.legs)) {
-      blocks.push(buildMarketTbl('竞彩胜平负 (SPF)', pl.spf.payout_pct, pl.spf.legs, '胜平负'));
+      const spfSingle = typeof pl.spf.single === 'boolean' ? pl.spf.single : null;
+      blocks.push(buildMarketTbl('竞彩胜平负 (SPF)', pl.spf.payout_pct, pl.spf.legs, '胜平负', '', spfSingle, pl.spf.odds_pit_ok === true));
     }
     if (pl.rq && Array.isArray(pl.rq.legs)) {
       const mNote = pl.rq.matrix_mode === 'exact_12x12' ? ' · 12×12精确矩阵' : ' · 5×5近似';
-      blocks.push(buildMarketTbl(`竞彩让球胜平负 (${pl.rq.line_str})`, pl.rq.payout_pct, pl.rq.legs, `让(${pl.rq.line_str})`, mNote));
+      const rqSingle = typeof pl.rq.single === 'boolean' ? pl.rq.single : null;
+      blocks.push(buildMarketTbl(`竞彩让球胜平负 (${pl.rq.line_str})`, pl.rq.payout_pct, pl.rq.legs, `让(${pl.rq.line_str})`, mNote, rqSingle, pl.rq.odds_pit_ok === true));
     }
     if (pl.equiv_adv) {
       const eq = pl.equiv_adv;
@@ -1058,16 +1117,49 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
           <div><b>⚖️ 等价事件比较：</b>单选 <b>${esc(eq.rq_label)} @${fmtNum(eq.rq_odds,2)}</b> vs 复式 ${esc(eq.dutch_label)} 折合 <b>@${fmtNum(eq.dutch_odds,3)}</b> → 单选相对提水 <b>${fmtSigned(eq.adv_pct,2,'%')}</b>（K3T命中率 ${fmtNum(eq.prob_pct,1)}%，本项真实EV <b class="${evCls(eq.ev_pct)}">${fmtSigned(eq.ev_pct,2,'%')}</b>）</div>
         </div>`);
     }
-    if (pl.bd_rq) {
-      const br = pl.bd_rq;
-      const beSp = br.breakeven_sp_single || [];
-      const netO = br.fair_net_odds || br.fair_odds || [];
-      const spRow = Array.isArray(br.sp) ? `<tr><td><b>抓取即时/开奖 SP</b></td><td>${br.sp[0]!=null?fmtNum(br.sp[0],2):'—'}</td><td>${br.sp[1]!=null?fmtNum(br.sp[1],2):'—'}</td><td>${br.sp[2]!=null?fmtNum(br.sp[2],2):'—'}</td></tr>` : '';
+    if (pl.ttg_fair && pl.ttg_fair.official && Array.isArray(pl.ttg_fair.official.bins)) {
+      const off = pl.ttg_fair.official;
+      const sgTag = off.single === true ? ' <span class="tag win">单关</span>' : '';
+      const pitTag = off.odds_pit_ok !== true ? ' <span class="tag warn">赔率非赛前PIT</span>' : '';
+      const ttgRows = off.bins.map((b) => `<tr>
+        <td><b>${esc(b.label)}</b></td>
+        <td><b>${fmtNum(b.odds,2)}</b></td>
+        <td>${fmtNum(b.prob_pct,1)}% <small style="color:var(--muted)">(${fmtNum(b.p_low_pct,1)}%)</small></td>
+        <td class="${evCls(b.ev_pct)}">${fmtSigned(b.ev_pct,2,'%')}<br><small style="color:var(--muted)">保守 ${fmtSigned(b.cons_ev_pct,2,'%')}</small></td>
+        <td class="${evCls(b.rel_edge_pct)}">${fmtSigned(b.rel_edge_pct,2,'%')}</td>
+      </tr>`).join('');
+      const d2 = off.top2_actual_dutch_odds != null
+        ? `前2档实盘折合 <b>@${fmtNum(off.top2_actual_dutch_odds,2)}</b> (EV <span class="${evCls(off.top2_actual_ev_pct)}">${fmtSigned(off.top2_actual_ev_pct,2,'%')}</span>)`
+        : '';
+      const d3 = off.top3_actual_dutch_odds != null
+        ? ` · 前3档 <b>@${fmtNum(off.top3_actual_dutch_odds,2)}</b> (EV <span class="${evCls(off.top3_actual_ev_pct)}">${fmtSigned(off.top3_actual_ev_pct,2,'%')}</span>)`
+        : '';
       blocks.push(`
         <div>
-          <div style="font-size:12px;color:var(--muted);font-weight:700;margin-bottom:4px">北单让球 (${esc(br.line_str)}) · 官方 65% 返奖系数保本线（${esc(br.sp_note || '开奖SP浮动不可锁定')}）</div>
+          <div style="font-size:12px;color:var(--muted);font-weight:700;margin-bottom:4px">竞彩总进球 0~7+ 官方固定赔率对照（返还率 ${fmtNum(off.payout_pct,2)}%${off.updated_at ? ' · 采集 ' + esc(off.updated_at) : ''}）${sgTag}${pitTag}</div>
           <table class="play-tbl">
-            <thead><tr><th>指标</th><th>让胜</th><th>让平</th><th>让负</th></tr></thead>
+            <thead><tr><th>总进球</th><th>官方赔率</th><th>K3T概率(保守pL)</th><th>EV / 保守EV</th><th>相对官方偏离</th></tr></thead>
+            <tbody>${ttgRows}</tbody>
+          </table>
+          ${(d2 || d3) ? `<div style="font-size:12px;color:var(--muted);margin-top:4px">复式荷兰式：${d2}${d3}</div>` : ''}
+        </div>`);
+    }
+    if (pl.bd_rq) {
+      const br = pl.bd_rq;
+      const isZero = Number(br.line) === 0;
+      const bdTitle = isZero ? '北单胜平负 (不让球 0)' : `北单让球 (${esc(br.line_str)})`;
+      const colHdrs = isZero ? '<th>主胜</th><th>平</th><th>客胜</th>' : '<th>让胜</th><th>让平</th><th>让负</th>';
+      const beSp = br.breakeven_sp_single || [];
+      const netO = br.fair_net_odds || br.fair_odds || [];
+      const spLbl = bdSpStatusLabel(br.sp_status);
+      const spRow = (br.sp_status !== 'void' && Array.isArray(br.sp))
+        ? `<tr><td><b>${esc(spLbl)}</b></td><td>${br.sp[0]!=null?fmtNum(br.sp[0],2):'—'}</td><td>${br.sp[1]!=null?fmtNum(br.sp[1],2):'—'}</td><td>${br.sp[2]!=null?fmtNum(br.sp[2],2):'—'}</td></tr>`
+        : `<tr><td><b>SP 状态</b></td><td colspan="3" style="color:var(--muted)">${esc(spLbl)}</td></tr>`;
+      blocks.push(`
+        <div>
+          <div style="font-size:12px;color:var(--muted);font-weight:700;margin-bottom:4px">${bdTitle} · 官方 65% 返奖系数保本线（${esc(br.sp_note || '开奖SP浮动不可锁定')}） <span class="tag">${esc(spLbl)}</span></div>
+          <table class="play-tbl">
+            <thead><tr><th>指标</th>${colHdrs}</tr></thead>
             <tbody>
               <tr><td><b>K3T 公平概率</b></td><td>${fmtNum(br.probs_pct[0],1)}%</td><td>${fmtNum(br.probs_pct[1],1)}%</td><td>${fmtNum(br.probs_pct[2],1)}%</td></tr>
               <tr><td><b>公平净赔 (1/p)</b></td><td>${fmtNum(netO[0],2)}</td><td>${fmtNum(netO[1],2)}</td><td>${fmtNum(netO[2],2)}</td></tr>
@@ -1078,6 +1170,8 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
         </div>`);
     } else if (pl.bd_rq_note) {
       blocks.push(`<div class="play-box" style="color:var(--amber)">⚠ ${esc(pl.bd_rq_note)}</div>`);
+    } else if (m.is_bd && (pl.bd_sp_status === 'void' || m.bd_sp_status === 'void')) {
+      blocks.push(`<div class="play-box" style="color:var(--muted)">北单：取消退票</div>`);
     }
     return blocks.length ? `<div class="pane"><div class="pane-title"><span>📐 <b>竞彩 / 北单双轨玩法深究 (COM-Biv K3T)</b></span><span>严格只读</span></div>${blocks.join('')}</div>` : '';
   }
@@ -1256,15 +1350,17 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
       // 同步刷新最新赔率与概率；若所有竞彩盘口均已消失或原选项变更，一律剔除防幽灵串单
       const pl = m.play || {};
       const allLegs = [];
-      if (pl.spf && Array.isArray(pl.spf.legs)) {
-        pl.spf.legs.forEach((lg) => allLegs.push({ label: `胜平负·${lg.label}`, lg, payout: pl.spf.payout_pct }));
+      if (pl.spf && Array.isArray(pl.spf.legs) && pl.spf.odds_pit_ok === true) {
+        const spfSingle = typeof pl.spf.single === 'boolean' ? pl.spf.single : null;
+        pl.spf.legs.forEach((lg) => allLegs.push({ label: `胜平负·${lg.label}`, lg, payout: pl.spf.payout_pct, single: spfSingle }));
       }
-      if (pl.rq && Array.isArray(pl.rq.legs)) {
-        pl.rq.legs.forEach((lg) => allLegs.push({ label: `让(${pl.rq.line_str})·${lg.label}`, lg, payout: pl.rq.payout_pct }));
+      if (pl.rq && Array.isArray(pl.rq.legs) && pl.rq.odds_pit_ok === true) {
+        const rqSingle = typeof pl.rq.single === 'boolean' ? pl.rq.single : null;
+        pl.rq.legs.forEach((lg) => allLegs.push({ label: `让(${pl.rq.line_str})·${lg.label}`, lg, payout: pl.rq.payout_pct, single: rqSingle }));
       }
       const found = allLegs.find((x) => x.label === item.label);
       if (!found) {
-        removed.push(`${m.home || item.home}(${allLegs.length ? '盘口变更' : '盘口已下架'})`);
+        removed.push(`${m.home || item.home}(${allLegs.length ? '盘口变更或非PIT' : '盘口已下架'})`);
         continue;
       }
       const pyNum = Number(found.payout != null ? found.payout : found.lg.payout_pct);
@@ -1278,6 +1374,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
         prob_pct: Number(found.lg.prob_pct),
         payout_pct: (Number.isFinite(pyNum) && pyNum > 0) ? pyNum : null,
         ev_pct: Number(found.lg.ev_pct),
+        is_single: found.single,
       });
     }
     state.parlay = next;
@@ -1312,14 +1409,18 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     }
     const p95Ls = p95LosingStreak(combProb, 100);
     const alerts = [];
-    if (n === 1) alerts.push('<span class="tag warn">非单关场须选≥2场成串</span>');
+    if (n === 1) {
+      alerts.push(state.parlay[0].is_single === true
+        ? '<span class="tag win">✓ 官方支持单关</span>'
+        : '<span class="tag warn">非单关场须选≥2场成串</span>');
+    }
     if (combProb < 0.10) alerts.push(`<span class="tag rev">极低命中·百串P95连黑=${p95Ls}串</span>`);
     else if (combProb < 0.20) alerts.push(`<span class="tag warn">低命中·百串P95连黑=${p95Ls}串</span>`);
     if (combEv < 0) alerts.push('<span class="tag rev">负EV票(仅减税参考)</span>');
     $('parlayMetrics').innerHTML = `组合赔率 <b>${combOdds.toFixed(2)}</b> · 联合命中 <b>${(combProb*100).toFixed(1)}%</b>(百串P95连黑=${p95Ls}串) · 联合EV <b class="${evCls(combEv)}">${fmtSigned(combEv,2,'%')}</b> <span style="color:var(--muted)">(${payoutNote})</span> ${alerts.join(' ')}`;
   }
 
-  function toggleParlayLeg(mid, label, odds, probRaw, probPct, payoutPct, ev) {
+  function toggleParlayLeg(mid, label, odds, probRaw, probPct, payoutPct, ev, singleFlag='') {
     state.parlayNotice = '';
     const m = state.matchesByMid[String(mid)];
     const existingIdx = state.parlay.findIndex((x) => String(x.mid) === String(mid));
@@ -1332,6 +1433,26 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
         renderParlayBar();
         return;
       }
+      const pl = (m && m.play) || {};
+      const lblStr = String(label || '');
+      if (lblStr.startsWith('胜平负·')) {
+        if (!pl.spf || pl.spf.odds_pit_ok !== true) {
+          state.parlayNotice = `拒绝入串 (${(m && m.home) || mid})：胜平负赔率时间缺失或非赛前PIT`;
+          renderParlayBar();
+          return;
+        }
+      } else if (lblStr.startsWith('让(')) {
+        if (!pl.rq || pl.rq.odds_pit_ok !== true) {
+          state.parlayNotice = `拒绝入串 (${(m && m.home) || mid})：让球赔率时间缺失或非赛前PIT`;
+          renderParlayBar();
+          return;
+        }
+      } else {
+        state.parlayNotice = `拒绝入串 (${(m && m.home) || mid})：未知玩法标识`;
+        renderParlayBar();
+        return;
+      }
+      const isSingle = singleFlag === '1' ? true : (singleFlag === '0' ? false : null);
       const pyNum = Number(payoutPct);
       const rec = {
         mid: String(mid),
@@ -1346,6 +1467,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
         prob_pct: Number(probPct),
         payout_pct: (Number.isFinite(pyNum) && pyNum > 0) ? pyNum : null,
         ev_pct: Number(ev),
+        is_single: isSingle,
       };
       if (existingIdx >= 0) {
         state.parlay[existingIdx] = rec;
@@ -1608,7 +1730,8 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     if (addBtn) {
       toggleParlayLeg(
         addBtn.dataset.mid, addBtn.dataset.label, addBtn.dataset.odds,
-        addBtn.dataset.probraw, addBtn.dataset.prob, addBtn.dataset.payout, addBtn.dataset.ev
+        addBtn.dataset.probraw, addBtn.dataset.prob, addBtn.dataset.payout, addBtn.dataset.ev,
+        addBtn.dataset.single
       );
       if (!$('modalBg').classList.contains('hidden')) openDetailModal(addBtn.dataset.mid, false);
       return;
