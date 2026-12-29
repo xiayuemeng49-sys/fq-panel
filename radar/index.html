@@ -180,7 +180,7 @@ body.theme-light .pc-rev-banner{background:#fde8e8;color:#9b1c1c}
 .daemon-strip b{color:var(--ink)}
 @media(max-width:1050px){.rf-head{display:none}.pc-main{grid-template-columns:1fr 1fr;gap:8px}.dist-top{grid-template-columns:1fr}.grid{grid-template-columns:1fr}.charts{grid-template-columns:1fr}.list{max-height:46vh}}
 </style>
-<script>window.__PUBLIC_CONFIG__={"public_readonly": true, "hide_open_picks": false, "profile_url": "../score/", "jcbd_url": "../jcbd/"};</script>
+<script>window.__PUBLIC_CONFIG__={"public_readonly": true, "hide_open_picks": false, "profile_url": "../score/", "jcbd_url": "../jcbd/", "source_mode": "static", "updated_at": "2026-12-29 14:17"};</script>
 <script src="static_radar_shim.js"></script>
 </head>
 <body>
@@ -2171,8 +2171,16 @@ if (PUB_CFG.public_readonly) {
   state.live.mode = 'shadow';
   const tools = document.querySelector('.header-tools');
   if (tools) {
-    const pill = el('span', PUB_CFG.hide_open_picks ? '🔒 公开只读 · 仅完场复盘' : '🔒 公开只读 · 影子演示', 'pill');
+    const srcTag = PUB_CFG.source_mode === 'static'
+      ? `静态快照${PUB_CFG.updated_at ? ' · ' + PUB_CFG.updated_at : ''}`
+      : '动态服务';
+    const pill = el('span', PUB_CFG.hide_open_picks ? `🔒 ${srcTag} · 主线仅展示已结算` : `🔒 ${srcTag} · 影子演示`, 'pill');
     tools.prepend(pill);
+    const mlnk = document.createElement('a');
+    mlnk.className = 'hbtn';
+    mlnk.href = '../#method';
+    mlnk.textContent = '📖 口径说明';
+    tools.prepend(mlnk);
     if (PUB_CFG.profile_url) {
       const lnk = document.createElement('a');
       lnk.className = 'hbtn';

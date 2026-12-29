@@ -23,6 +23,20 @@ body{margin:0;min-height:100vh;background:radial-gradient(circle at top,#142238,
 .card p{margin:0 0 14px;color:var(--muted);font-size:13px}
 .cta{color:var(--brand);font-weight:700;font-size:13px}
 .card.featured .cta{color:var(--amber)}
+.head-links{margin-top:10px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;font-size:12px}
+.head-links a{color:var(--brand);text-decoration:none;border:1px solid var(--line);padding:3px 10px;border-radius:999px;background:rgba(56,189,248,.08)}
+.head-links a:hover{border-color:var(--brand)}
+.method-box{margin-top:26px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+.method-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.method-head h2{margin:0;font-size:16px}
+.method-head span{font-size:12px;color:var(--muted)}
+details.mitem{border-top:1px solid var(--line);padding:10px 0}
+details.mitem:first-of-type{border-top:none;padding-top:4px}
+details.mitem summary{cursor:pointer;font-weight:700;font-size:13.5px;color:var(--ink);list-style:none}
+details.mitem summary::-webkit-details-marker{display:none}
+details.mitem summary::before{content:"▸ ";color:var(--brand)}
+details.mitem[open] summary::before{content:"▾ "}
+details.mitem p{margin:7px 0 2px;font-size:12.5px;color:var(--muted);line-height:1.68}
 .foot{margin-top:20px;text-align:center;color:var(--muted);font-size:12px}
 </style>
 </head>
@@ -30,7 +44,8 @@ body{margin:0;min-height:100vh;background:radial-gradient(circle at top,#142238,
 <div class="wrap">
   <div class="head">
     <h1>足球赔率微结构与概率校准 · 公开只读工作台</h1>
-    <p>主副严格隔离 · 纯只读公开模式 · 仅供体育市场数据研究与概率校准复盘 · 数据更新于 2026-12-29 14:03</p>
+    <p>主副严格隔离 · 纯只读公开模式 · 仅供体育市场数据研究与概率校准复盘 · 静态快照更新于 2026-12-29 14:17</p>
+    <div class="head-links"><a href="#method">📖 口径说明与统计边界</a></div>
   </div>
   <div class="cards">
     <a class="card featured" href="jcbd/">
@@ -52,6 +67,32 @@ body{margin:0;min-height:100vh;background:radial-gradient(circle at top,#142238,
       <div class="cta">进入 v5.3.4 主看板 →</div>
     </a>
   </div>
+  <section id="method" class="method-box">
+    <div class="method-head">
+      <h2>📖 口径说明与统计边界</h2>
+      <span>动静态全站单源 · 仅说明展示口径，不构成投注建议</span>
+    </div>
+    <details class="mitem" open>
+      <summary>1. 概率参考（波胆）与主线推单（v5.3.4）的区别</summary>
+      <p>波胆面板（<code>COM-Biv K3T</code>）将市场盘口映射为比分概率、总进球分布与历史相似盘面统计，仅作盘面结构参考；<code>v5.3.4</code> 主线推单则基于纯亚洲尖端顺漂与独立亚庄组可成交价差硬门禁，二者严格隔离。待确认（Pending）与盯盘（Watch）均未正式触发，只有标记为 <code>shadow</code> 的记录进入影子账本复盘。</p>
+    </details>
+    <details class="mitem">
+      <summary>2. 90 分钟口径与五态精确结算</summary>
+      <p>全部赛果均以官方 90 分钟常规时间（含伤停补时）为准，不含加时赛与点球大战。亚盘与大小球按「全赢 / 赢半 / 走盘 / 输半 / 全输」五态精确结算，走盘不计作命中也不计盈亏。</p>
+    </details>
+    <details class="mitem">
+      <summary>3. 为何不以裸胜率论英雄，而看 Clean2nd EV 与收盘 CLV</summary>
+      <p>裸胜率高度依赖热门赔率高低，无法反映真实期望收益；主线复盘以独立亚庄组次优可成交期望（<code>Clean2nd EV</code>）与纯收盘平博同市场折算 <code>CLV_RawPIN</code> 为核心质量裁判，波胆面板则以 1X2 RPS、波胆 NLL、大 2.5 Brier/ECE 与 Wilson 95% 区间衡量概率校准。</p>
+    </details>
+    <details class="mitem">
+      <summary>4. 为何「首选比分」可能与胜平负主倾向不一致</summary>
+      <p>单一最可能比分（例如 <code>1-1</code>）仅代表单个离散结果概率最高，而胜平负主倾向是所有主胜、平局、客胜比分概率分别求和的结果。主胜所有比分之和完全可以高于平局之和，二者并不矛盾。</p>
+    </details>
+    <details class="mitem">
+      <summary>5. 赛前 PIT 校验、公开脱敏与降级状态</summary>
+      <p>赛前复盘优先依据冻结时间早于开赛时间（<code>saved_at &lt; kickoff</code>）进行 PIT 校验，历史归档按既有赛前标记及兼容规则识别，赛后补录不作为严格赛前表现依据。公网只读模式永久屏蔽实盘（<code>live</code>）流水与本机手工计算记录，仅展示脱敏后的 <code>shadow</code> 演示数据。当动态实时服务维护或断线时，网关会自动降级至静态快照，请在页头核对「动态服务 / 静态快照」及更新时间（北京时间）。</p>
+    </details>
+  </section>
   <div class="foot">⚠️ 本站仅用于历史数据复盘、盘面结构研究与概率校准可视化，不构成任何投注建议或收益承诺。</div>
 </div>
 </body>

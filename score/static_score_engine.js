@@ -831,6 +831,14 @@
     return m ? [Number(m[1]), Number(m[2])] : null;
   }
 
+  function _stableJsonSig(val) {
+    if (val === null || val === undefined) return 'null';
+    if (typeof val !== 'object') return JSON.stringify(val);
+    if (Array.isArray(val)) return '[' + val.map(_stableJsonSig).join(',') + ']';
+    const keys = Object.keys(val).sort();
+    return '{' + keys.map(k => JSON.stringify(k) + ':' + _stableJsonSig(val[k])).join(',') + '}';
+  }
+
   function _rescoreDayPayload(prebuilt, engine, forceReload) {
     if (!prebuilt || !Array.isArray(prebuilt.matches) || !prebuilt.matches.length) return prebuilt;
     const eng = _normEngine(engine);
@@ -846,13 +854,16 @@
       const ttgSig = (p.ttg_compare && Array.isArray(p.ttg_compare.bins))
         ? `${p.ttg_compare.mkt_lam ?? ''}:${p.ttg_compare.bins.map(b => `${b.odds ?? ''}/${b.mkt_pct ?? ''}`).join(',')}`
         : '';
-      return `${m.mid || ''}:${m.ft_score || ''}:${p.lh ?? ''},${p.la ?? ''}:${ah}:${ou}:${p.custom_rho ?? ''}:${fb}:${m.pit_prematch ?? ''}:${m.fit_valid ?? ''}:${m.saved_at || ''}:${ko}:${hePit}:${ttgSig}`;
+      const v534Sig = _stableJsonSig(Array.isArray(m.v534_picks) ? m.v534_picks : []);
+      const ctSig = m.compact_text ? String(m.compact_text) : '';
+      return `${m.mid || ''}:${m.ft_score || ''}:${p.lh ?? ''},${p.la ?? ''}:${ah}:${ou}:${p.custom_rho ?? ''}:${fb}:${m.pit_prematch ?? ''}:${m.fit_valid ?? ''}:${m.saved_at || ''}:${ko}:${hePit}:${ttgSig}:${v534Sig}:${ctSig}`;
     }).join('|');
     const allMatchEng = matches.every(m => {
       const em = m && m.poisson && m.poisson.score_engine_meta && m.poisson.score_engine_meta.engine;
       return em === eng;
     });
-    const cacheKey = `${prebuilt.date || ''}::${eng}::${matches.length}::${prebuilt.updated_at || ''}::${contentSig}`;
+    const polSig = `${_stableJsonSig(prebuilt.public_policy || null)}:${prebuilt.exported_at || ''}:${prebuilt.data_updated_at || ''}`;
+    const cacheKey = `${prebuilt.date || ''}::${eng}::${matches.length}::${prebuilt.updated_at || ''}::${polSig}::${contentSig}`;
     if (!forceReload && _rescoreDayCache.has(cacheKey)) return _rescoreDayCache.get(cacheKey);
 
     if (allMatchEng) {

@@ -70,8 +70,13 @@ details.adv-box{margin-bottom:10px}
 details.adv-box summary{cursor:pointer;font-size:12px;color:var(--muted);user-select:none}
 .chip{border:1px solid var(--line);background:var(--card);color:var(--muted);padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;cursor:pointer}
 .chip.active{border-color:var(--brand);color:var(--brand);background:var(--brand-soft)}
+.chip.fav.active{border-color:var(--amber);color:var(--amber);background:rgba(245,184,65,.15)}
+.fav-btn{border:1px solid var(--line);background:var(--card-2);color:var(--muted);border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.fav-btn:hover{border-color:var(--amber);color:var(--amber)}
+.fav-btn.is-fav{border-color:rgba(245,184,65,.55);background:rgba(245,184,65,.16);color:var(--amber)}
+.fav-mini{padding:2px 7px;font-size:12px;border-radius:6px}
 .list{max-height:73vh;overflow:auto}
-.row{display:grid;grid-template-columns:1fr auto;gap:8px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 13px;background:var(--card);color:var(--ink)}
+.row{display:grid;grid-template-columns:1fr auto;gap:8px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 13px;background:var(--card);color:var(--ink);cursor:pointer}
 .row:hover{background:var(--card-2)}
 .row.selected{background:var(--brand-soft);box-shadow:inset 3px 0 0 var(--brand)}
 .row .title{font-weight:600;font-size:13.5px}
@@ -140,7 +145,7 @@ table.dt tr.hl{background:var(--brand-soft)}
 .modal{background:var(--card);border:1px solid var(--line);border-radius:12px;max-width:860px;width:100%;max-height:86vh;overflow:auto;padding:16px 18px}
 .hidden{display:none!important}
 </style>
-<script>window.__PUBLIC_CONFIG__={"public_readonly": true, "radar_url": "../radar/", "jcbd_url": "../jcbd/"};</script>
+<script>window.__PUBLIC_CONFIG__={"public_readonly": true, "hide_open_picks": false, "radar_url": "../radar/", "jcbd_url": "../jcbd/", "source_mode": "static", "updated_at": "2026-12-29 14:17"};</script>
 <script src="static_score_engine.js"></script>
 </head>
 <body>
@@ -201,6 +206,7 @@ table.dt tr.hl{background:var(--brand-soft)}
             <span class="chip" data-f="m4">⚠ 形态4/倒V</span>
             <span class="chip" data-f="v534">★ 含v5.3.4</span>
             <span class="chip" data-f="fail">闸门异常</span>
+            <span class="chip fav" data-f="fav" title="仅筛选当前浏览器本地关注的场次（与竞彩/北单页共享，绝不写入账本库）">☆ 仅看关注</span>
           </div>
         </div>
         <div class="list" id="matchList"></div>
@@ -371,6 +377,198 @@ let state = {
   v534Loaded: false, histLoaded: false, histData: null, snapCache: {}, activeSnapDate: '',
   days: [], today: '', activeDate: '', viewMode: 'daily', customDirPath: '', syncTimer: null,
   engine: 'com_biv_k3t',
+  urlInitDone: false, pendingUrlDate: '', pendingUrlMid: '',
+};
+
+const FAV_KEY = 'fq_favorites_v1';
+const FAV_TTL_MS = 60 * 24 * 3600 * 1000;
+const FAV_MAX_ITEMS = 500;
+const _memStore = Object.create(null);
+let _favCache = null;
+
+function safeStorageGet(key){
+  try{
+    const v = window.localStorage.getItem(key);
+    if(v == null){
+      delete _memStore[key];
+      return null;
+    }
+    _memStore[key] = v;
+    return v;
+  }catch(_e){
+    return Object.prototype.hasOwnProperty.call(_memStore, key) ? _memStore[key] : null;
+  }
+}
+function safeStorageSet(key, val){
+  const s = String(val);
+  _memStore[key] = s;
+  try{ window.localStorage.setItem(key, s); }catch(_e){}
+}
+function normMid(raw){
+  const s = String(raw == null ? '' : raw).trim();
+  if(!s || s.length > 40 || /\s/.test(s)) return '';
+  return s;
+}
+function getProfileMid(prof){
+  if(!prof || typeof prof !== 'object') return '';
+  return normMid(prof.mid || (prof.meta && prof.meta.mid) || '');
+}
+function getProfileDate(prof){
+  if(prof && typeof prof === 'object'){
+    const ko = String((prof.meta && prof.meta.kickoff) || prof.kickoff || '').trim().slice(0, 10);
+    if(/^\d{4}-\d{2}-\d{2}$/.test(ko)) return ko;
+  }
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(state.activeDate || '')) ? String(state.activeDate) : '';
+}
+function pruneFavItems(rawItems){
+  const now = Date.now();
+  const maxFutureTs = now + 5 * 60 * 1000;
+  const pairs = [];
+  if(rawItems && typeof rawItems === 'object' && !Array.isArray(rawItems)){
+    for(const [k, v] of Object.entries(rawItems)){
+      const mid = normMid(k);
+      if(!mid || typeof v !== 'number' || !Number.isFinite(v) || v <= 0) continue;
+      if(v > maxFutureTs) continue;
+      if((now - v) > FAV_TTL_MS) continue;
+      pairs.push([mid, v]);
+    }
+  }
+  pairs.sort((a, b) => b[1] - a[1]);
+  const out = Object.create(null);
+  for(const [mid, ts] of pairs.slice(0, FAV_MAX_ITEMS)) out[mid] = ts;
+  return out;
+}
+function loadFavItems(){
+  if(_favCache) return _favCache;
+  try{
+    const raw = safeStorageGet(FAV_KEY);
+    if(!raw){
+      _favCache = Object.create(null);
+      return _favCache;
+    }
+    const parsed = JSON.parse(raw);
+    _favCache = (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.items)
+      ? pruneFavItems(parsed.items)
+      : Object.create(null);
+    return _favCache;
+  }catch(_e){
+    _favCache = Object.create(null);
+    return _favCache;
+  }
+}
+function saveFavItems(items){
+  const pruned = pruneFavItems(items);
+  _favCache = pruned;
+  safeStorageSet(FAV_KEY, JSON.stringify({ v: 1, items: pruned }));
+  return pruned;
+}
+function isFavMid(rawMid){
+  const mid = normMid(rawMid);
+  if(!mid) return false;
+  return Object.prototype.hasOwnProperty.call(loadFavItems(), mid);
+}
+function favCount(){
+  return Object.keys(loadFavItems()).length;
+}
+function toggleFavMid(rawMid){
+  const mid = normMid(rawMid);
+  if(!mid) return false;
+  const cur = Object.assign(Object.create(null), loadFavItems());
+  const next = !Object.prototype.hasOwnProperty.call(cur, mid);
+  if(next) cur[mid] = Date.now();
+  else delete cur[mid];
+  saveFavItems(cur);
+  return next;
+}
+function updateFavChipLabel(){
+  const chip = $('#dirFilterChips .chip[data-f="fav"]');
+  if(!chip) return;
+  const n = favCount();
+  chip.textContent = n > 0 ? `★ 仅看关注 (${n})` : '☆ 仅看关注';
+}
+function syncAllFavButtons(){
+  updateFavChipLabel();
+  $$('button.fav-btn[data-fav-mid]').forEach(b => {
+    const mid = normMid(b.dataset.favMid);
+    if(!mid) return;
+    const fav = isFavMid(mid);
+    b.classList.toggle('is-fav', fav);
+    b.setAttribute('aria-pressed', fav ? 'true' : 'false');
+    b.textContent = b.classList.contains('fav-mini') ? (fav ? '★' : '☆') : (fav ? '★ 已关注' : '☆ 关注');
+  });
+}
+function parseScoreUrlParams(){
+  try{
+    const qs = new URLSearchParams((window.location && window.location.search) || '');
+    const d = (qs.get('date') || '').trim();
+    if(/^\d{4}-\d{2}-\d{2}$/.test(d)) state.pendingUrlDate = d;
+    state.pendingUrlMid = normMid(qs.get('mid'));
+  }catch(_e){}
+}
+function buildScoreShareUrl(dateStr, midVal){
+  const qs = new URLSearchParams();
+  const d = String(dateStr || '').trim();
+  if(/^\d{4}-\d{2}-\d{2}$/.test(d)) qs.set('date', d);
+  const mid = normMid(midVal);
+  if(mid) qs.set('mid', mid);
+  const qstr = qs.toString();
+  const hash = (window.location && window.location.hash) || '';
+  return `${(window.location && window.location.pathname) || ''}${qstr ? '?' + qstr : ''}${hash}`;
+}
+function buildJcbdMatchLink(dateStr, midVal){
+  const base = PUB_CFG.jcbd_url || '';
+  if(!base) return '';
+  const qs = new URLSearchParams();
+  const d = String(dateStr || '').trim();
+  if(/^\d{4}-\d{2}-\d{2}$/.test(d)) qs.set('date', d);
+  const mid = normMid(midVal);
+  if(mid) qs.set('mid', mid);
+  const qstr = qs.toString();
+  return qstr ? `${base}${base.includes('?') ? '&' : '?'}${qstr}` : base;
+}
+function syncScoreUrl(){
+  try{
+    const mid = getProfileMid(state.lastProfile);
+    const jlnk = $('#btnJcbdLink');
+    if(jlnk && PUB_CFG.jcbd_url){
+      const d = getProfileDate(state.lastProfile);
+      jlnk.href = buildJcbdMatchLink(d, mid) || PUB_CFG.jcbd_url;
+    }
+    if(state.viewMode !== 'daily' || !state.activeDate) return;
+    if(window.history && typeof window.history.replaceState === 'function'){
+      window.history.replaceState(null, '', buildScoreShareUrl(state.activeDate, mid));
+    }
+  }catch(_e){}
+}
+window.copyMatchDeepLink = async function(rawMid, rawDate){
+  const mid = normMid(rawMid || getProfileMid(state.lastProfile));
+  const d = (/^\d{4}-\d{2}-\d{2}$/.test(String(rawDate || '').trim()))
+    ? String(rawDate).trim()
+    : getProfileDate(state.lastProfile);
+  const rel = buildScoreShareUrl(d, mid);
+  const full = (window.location && window.location.origin && window.location.origin !== 'null') ? (window.location.origin + rel) : rel;
+  try{
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(full);
+      toast('已复制本场公开深链');
+    }else{
+      toast(full);
+    }
+  }catch(_e){ toast(full); }
+};
+window.onToggleFavMid = function(rawMid){
+  const mid = normMid(rawMid);
+  if(!mid) return;
+  toggleFavMid(mid);
+  const prevMid = getProfileMid(state.lastProfile);
+  if(state.dirData){
+    const arr = getFilteredMatches();
+    const keepIdx = prevMid ? arr.findIndex(m => getProfileMid(m) === prevMid) : -1;
+    if(keepIdx >= 0) state.selectedIdx = keepIdx;
+    else if(state.selectedIdx >= arr.length) state.selectedIdx = 0;
+    renderMatchList();
+  }
+  syncAllFavButtons();
 };
 
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
@@ -385,11 +583,13 @@ function fmtLine(v){
 }
 
 // Theme
-if(localStorage.getItem('profile_panel_theme') === 'light') document.body.classList.add('theme-light');
+if(safeStorageGet('profile_panel_theme') === 'light') document.body.classList.add('theme-light');
 $('#btnTheme').onclick = () => {
   document.body.classList.toggle('theme-light');
-  localStorage.setItem('profile_panel_theme', document.body.classList.contains('theme-light') ? 'light' : 'dark');
+  safeStorageSet('profile_panel_theme', document.body.classList.contains('theme-light') ? 'light' : 'dark');
 };
+parseScoreUrlParams();
+updateFavChipLabel();
 
 // Main tabs
 $$('.tabs > .tab').forEach(btn => btn.onclick = () => {
@@ -577,6 +777,14 @@ function renderProfileHtml(prof){
     ? `核心 ${ci.ci50.label}(${ci.ci50.prob_pct}%) ｜ 稳健 ${ci.ci75.label}(${ci.ci75.prob_pct}%)`
     : '';
 
+  const profMid = getProfileMid(prof);
+  const profDate = getProfileDate(prof);
+  const profFav = profMid ? isFavMid(profMid) : false;
+  const jcbdHref = (profMid && PUB_CFG.jcbd_url) ? buildJcbdMatchLink(profDate, profMid) : '';
+  const favActionHtml = profMid
+    ? `<button type="button" class="fav-btn ${profFav ? 'is-fav' : ''}" data-fav-mid="${esc(profMid)}" aria-pressed="${profFav ? 'true' : 'false'}" onclick="onToggleFavMid('${esc(profMid)}')" title="仅保存在当前浏览器本地（与竞彩/北单页共享关注），绝不写入账本库">${profFav ? '★ 已关注' : '☆ 关注'}</button><button type="button" onclick="copyMatchDeepLink('${esc(profMid)}','${esc(profDate)}')" title="复制本场公开深链">🔗 复制深链</button>${jcbdHref ? `<a class="hbtn" style="padding:6px 10px;font-size:12px" href="${esc(jcbdHref)}" title="携带当前日期与场次跳转竞彩/北单专页">🏆 竞彩/北单</a>` : ''}`
+    : '';
+
   return `
     <div class="detail-top">
       <div>
@@ -588,8 +796,9 @@ function renderProfileHtml(prof){
         ${engBadge}
         ${predBadge}
         <span class="badge ${gateCls}">闸门 ${esc(gt.status)}</span>
+        ${favActionHtml}
         <button type="button" onclick="openSimilarForCurrent()" title="基于纯亚洲尖端历史库检索同型 (λH, λA) 历史赛果分布（严格赛前 PIT，仅作直觉对照）">🔍 相似历史对照</button>
-        ${PUB_CFG.public_readonly ? '' : '<button type="button" onclick="bookmarkCurrentProfile()" title="永久保存到历史记录（关机重启不丢失）">⭐ 收藏</button>'}
+        ${PUB_CFG.public_readonly ? '' : '<button type="button" onclick="bookmarkCurrentProfile()" title="永久保存到历史记录（关机重启不丢失）">⭐ 存入本地历史</button>'}
         <button type="button" class="primary" onclick="copyCompactCard()">📋 复制精简看板</button>
       </div>
     </div>
@@ -915,13 +1124,29 @@ async function loadDays(preserveSelection){
       el.title = tip;
     });
   }
-  if(!preserveSelection || !state.activeDate){
+  let initMid = '';
+  let fromUrl = false;
+  if(!state.urlInitDone){
+    state.urlInitDone = true;
+    if(state.pendingUrlDate){
+      state.activeDate = state.pendingUrlDate;
+      state.pendingUrlDate = '';
+    }
+    if(state.pendingUrlMid){
+      initMid = state.pendingUrlMid;
+      state.pendingUrlMid = '';
+      fromUrl = true;
+    }
+  }
+  if(!preserveSelection && !state.activeDate){
+    state.activeDate = state.today;
+  }else if(!state.activeDate){
     state.activeDate = state.today;
   }
   $('#dayPicker').value = state.activeDate;
   renderDayStrip();
   if(!preserveSelection){
-    await loadDay(state.activeDate, false);
+    await loadDay(state.activeDate, false, initMid, fromUrl);
   }
   if(res.sync && res.sync.running){
     startSyncPolling();
@@ -959,7 +1184,7 @@ function renderOverviewKpis(data){
     ${hitKpi}`;
 }
 
-async function loadDay(dateStr, force){
+async function loadDay(dateStr, force, targetMid, fromUrl){
   if(!dateStr) return;
   state.viewMode = 'daily';
   state.activeDate = dateStr;
@@ -974,10 +1199,27 @@ async function loadDay(dateStr, force){
     });
     state.dirData = data;
     state.selectedIdx = 0;
+    const wantedMid = normMid(targetMid);
+    if(wantedMid){
+      let arr = getFilteredMatches();
+      let hitIdx = arr.findIndex(m => getProfileMid(m) === wantedMid);
+      if(hitIdx < 0 && (data.matches || []).some(m => getProfileMid(m) === wantedMid)){
+        state.filter = 'all';
+        $$('#dirFilterChips .chip').forEach(c => c.classList.toggle('active', c.dataset.f === 'all'));
+        arr = getFilteredMatches();
+        hitIdx = arr.findIndex(m => getProfileMid(m) === wantedMid);
+      }
+      if(hitIdx >= 0){
+        state.selectedIdx = hitIdx;
+      }else if(fromUrl){
+        toast(`该日期未找到指定场次 mid=${wantedMid}，已显示当日列表`);
+      }
+    }
     const srcInfo = (data.sources_used && data.sources_used.length) ? ` · ${data.sources_used.join('+')}` : '';
     $('#dirStatus').textContent = `${data.date} (${data.weekday}) · 不区分赛池 共 ${data.n_total} 场（未赛 ${data.n_upcoming} / 完场 ${data.n_finished}）${srcInfo}`;
     renderOverviewKpis(data);
     renderMatchList();
+    syncScoreUrl();
   }catch(e){
     $('#dirStatus').textContent = '错误: ' + e.message;
     toast(e.message);
@@ -1050,7 +1292,7 @@ function startSyncPolling(){
           state.snapCache = {};
           await loadDays(true);
           if(state.viewMode === 'daily' && state.activeDate){
-            await loadDay(state.activeDate, true);
+            await loadDay(state.activeDate, true, getProfileMid(state.lastProfile), false);
           }
           if(!$('#tab-hist').classList.contains('hidden')) loadHistory();
         }
@@ -1069,6 +1311,7 @@ function getFilteredMatches(){
     if(state.filter === 'm4' && !(m.alerts || []).some(a => ['M4','SWING_AH','SWING_OU','R247'].includes(a.code))) return false;
     if(state.filter === 'v534' && !(m.v534_picks || []).length) return false;
     if(state.filter === 'fail' && m.gate.status !== 'FAIL') return false;
+    if(state.filter === 'fav' && !isFavMid(getProfileMid(m))) return false;
     if(q){
       const hay = `${m.meta.cp_no} ${m.meta.league} ${m.meta.home} ${m.meta.away} ${m.mid}`.toLowerCase();
       if(!hay.includes(q)) return false;
@@ -1078,9 +1321,11 @@ function getFilteredMatches(){
 }
 
 function renderMatchList(){
+  updateFavChipLabel();
   const arr = getFilteredMatches();
   const box = $('#matchList');
   if(!arr.length){
+    state.lastProfile = null;
     const isEmptyDay = state.viewMode === 'daily' && state.dirData && state.dirData.n_total === 0;
     if(isEmptyDay){
       if(PUB_CFG.public_readonly){
@@ -1095,6 +1340,9 @@ function renderMatchList(){
       </div>`;
         $('#matchDetail').innerHTML = `<div class="muted">点击左侧「一键补全全赛池波胆」即可拉取 ${esc(state.activeDate)} 全部比赛（不区分赛池，含杯赛/友谊赛/联赛）的纯赛前尖端盘口与完场比分。</div>`;
       }
+    }else if(state.filter === 'fav'){
+      box.innerHTML = '<div style="padding:16px" class="muted">当日暂无本地关注场次（切回「全部」点击 ☆ 即可关注，并与竞彩/北单页自动同步）</div>';
+      $('#matchDetail').innerHTML = '<div class="muted">当日暂无本地关注场次</div>';
     }else{
       box.innerHTML = '<div style="padding:16px" class="muted">当前筛选下无匹配场次</div>';
       $('#matchDetail').innerHTML = '<div class="muted">无匹配场次</div>';
@@ -1115,19 +1363,32 @@ function renderMatchList(){
       if(m.hit_eval.hit_ttg2) badges.push('<span class="badge info">✓总球</span>');
     }
     const top1 = m.poisson.rec3 && m.poisson.rec3[0] ? `${m.poisson.rec3[0].score}(${m.poisson.rec3[0].prob_pct.toFixed(0)}%)` : '';
-    return `<button class="row ${idx===state.selectedIdx?'selected':''}" data-idx="${idx}">
+    const mid = getProfileMid(m);
+    const fav = mid ? isFavMid(mid) : false;
+    const favBtn = mid
+      ? `<button type="button" class="fav-btn fav-mini ${fav ? 'is-fav' : ''}" data-fav-mid="${esc(mid)}" aria-pressed="${fav ? 'true' : 'false'}" onclick="event.stopPropagation();onToggleFavMid('${esc(mid)}')" title="本地关注（仅存浏览器，与竞彩/北单页共享）">${fav ? '★' : '☆'}</button>`
+      : '';
+    return `<div class="row ${idx===state.selectedIdx?'selected':''}" role="button" tabindex="0" data-idx="${idx}">
       <div>
         <div class="title">${esc(m.meta.home)} vs ${esc(m.meta.away)}</div>
         <div class="sub">${esc(m.meta.league)} ｜ ${(m.meta.kickoff||'').slice(5)}</div>
         <div class="badges"><span class="badge info">Λ ${m.poisson.Lam.toFixed(2)}</span><span class="badge">首选 ${esc(top1)}</span>${badges.join('')}</div>
       </div>
-      <div style="text-align:right;font-weight:700;font-size:13px">${m.ft_score ? esc(m.ft_score) : '<span class="muted">未赛</span>'}</div>
-    </button>`;
+      <div style="text-align:right;font-weight:700;font-size:13px;display:flex;flex-direction:column;align-items:flex-end;gap:5px">
+        <span>${m.ft_score ? esc(m.ft_score) : '<span class="muted">未赛</span>'}</span>
+        ${favBtn}
+      </div>
+    </div>`;
   }).join('');
 
-  $$('#matchList .row').forEach(btn => btn.onclick = () => {
-    state.selectedIdx = Number(btn.dataset.idx);
-    renderMatchList();
+  $$('#matchList .row').forEach(btn => {
+    const pickRow = () => {
+      state.selectedIdx = Number(btn.dataset.idx);
+      renderMatchList();
+      syncScoreUrl();
+    };
+    btn.onclick = pickRow;
+    btn.onkeydown = (e) => { if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); pickRow(); } };
   });
   state.lastProfile = arr[state.selectedIdx];
   $('#matchDetail').innerHTML = renderProfileHtml(arr[state.selectedIdx]);
@@ -1327,7 +1588,7 @@ function renderLeagueCalibration(){
   const rows = only10 ? allRows.filter(x => (x.n_finished || 0) >= 10) : allRows;
   if(meta){
     meta.textContent = d.days_scanned
-      ? `扫描 ${d.days_scanned} 天 (${d.date_from} ~ ${d.date_to}) · 完场 ${ov.n_finished || 0} 场 · 整体 1X2 RPS ${ov.rps_1x2 ?? '—'} / NLL ${ov.score_nll ?? '—'} · 显示 ${rows.length}/${allRows.length} 个联赛`
+      ? `扫描 ${d.days_scanned} 天 (${d.date_from} ~ ${d.date_to}) · 完场 ${ov.n_finished || 0} 场 · 整体 1X2 RPS ${ov.rps_1x2 ?? '—'} / NLL ${ov.score_nll ?? '—'} · 显示 ${rows.length}/${allRows.length} 个联赛（样本等级仅反映统计充分度，不代表盈利或主线优先级）`
       : '暂无已冻结每日快照（运行自动守护或打开每日全赛池自动归档）';
   }
   if(!rows.length){
@@ -1381,10 +1642,10 @@ window.selectSnapDate = async function(dateStr){
       + (hs.over25_brier != null ? ` ｜ 大2.5 Brier ${hs.over25_brier}` : '')
       + (hs.over25_ece != null ? ` / ECE ${hs.over25_ece}` : '');
     const pitNoteTxt = (hs.n_post_ko_excluded > 0)
-      ? `严格 PIT 赛前波胆（已隔离 ${hs.n_post_ko_excluded} 场赛后首存）`
+      ? `赛前 PIT 校验（已隔离 ${hs.n_post_ko_excluded} 场赛后首存）`
       : ((hs.n_finished_post_ko > 0)
-        ? `含 ${hs.n_finished_post_ko} 场赛后补录（非严格赛前首存）`
-        : '不区分赛池 · 严格 PIT 赛前波胆');
+        ? `含 ${hs.n_finished_post_ko} 场赛后补录（非赛前首存）`
+        : '不区分赛池 · 赛前 PIT 校验（历史归档按兼容标记）');
     const tr = hs.by_tail_regime || {};
     const trNorm = tr.normal || {};
     const trHigh = tr.high_tail || {};
@@ -1521,7 +1782,13 @@ if(PUB_CFG.public_readonly){
     if(n) n.classList.add('hidden');
   });
   const iso = $('.pill-iso');
-  if(iso) iso.textContent = '🔒 公开只读 · 仅供概率校准与复盘研究';
+  if(iso){
+    const srcLbl = PUB_CFG.source_mode === 'static'
+      ? `静态快照${PUB_CFG.updated_at ? ' · 更新于 ' + PUB_CFG.updated_at : ''}`
+      : '动态服务 · 实时只读';
+    const openLbl = PUB_CFG.hide_open_picks ? ' · 主线仅展示已结算' : '';
+    iso.textContent = `🔒 ${srcLbl}${openLbl}`;
+  }
   const rl = $('#btnRadarLink');
   if(rl){
     if(PUB_CFG.radar_url){
@@ -1531,24 +1798,40 @@ if(PUB_CFG.public_readonly){
     }else{
       rl.classList.add('hidden');
     }
-    if(PUB_CFG.jcbd_url && rl.parentNode){
-      const jlnk = document.createElement('a');
-      jlnk.className = 'hbtn';
-      jlnk.href = PUB_CFG.jcbd_url;
-      jlnk.textContent = '🏆 竞彩/北单';
-      rl.parentNode.insertBefore(jlnk, rl);
+    if(rl.parentNode){
+      if(PUB_CFG.jcbd_url){
+        const jlnk = document.createElement('a');
+        jlnk.id = 'btnJcbdLink';
+        jlnk.className = 'hbtn';
+        jlnk.href = PUB_CFG.jcbd_url;
+        jlnk.textContent = '🏆 竞彩/北单';
+        rl.parentNode.insertBefore(jlnk, rl);
+      }
+      const mlnk = document.createElement('a');
+      mlnk.className = 'hbtn';
+      mlnk.href = '../#method';
+      mlnk.textContent = '📖 口径说明';
+      rl.parentNode.insertBefore(mlnk, rl);
     }
   }
 }
 
 loadDays(false);
 if(!PUB_CFG.public_readonly) loadDirOptions();
+window.addEventListener('storage', (e) => {
+  if(!e || e.key === null || e.key === FAV_KEY){
+    if(!e || e.key === null || e.newValue == null) delete _memStore[FAV_KEY];
+    _favCache = null;
+    if(state.dirData) renderMatchList();
+    syncAllFavButtons();
+  }
+});
 setInterval(() => {
   if (document.hidden || state.viewMode !== 'daily' || !state.activeDate) return;
   const today = state.today || new Date().toISOString().slice(0, 10);
   const yest = shiftIsoDate(today, -1);
   if (state.activeDate === today || state.activeDate === yest) {
-    loadDay(state.activeDate, false);
+    loadDay(state.activeDate, false, getProfileMid(state.lastProfile), false);
   }
 }, 120000);
 document.addEventListener('visibilitychange', () => {
@@ -1556,7 +1839,7 @@ document.addEventListener('visibilitychange', () => {
   const today = state.today || new Date().toISOString().slice(0, 10);
   const yest = shiftIsoDate(today, -1);
   if (state.activeDate === today || state.activeDate === yest) {
-    loadDay(state.activeDate, false);
+    loadDay(state.activeDate, false, getProfileMid(state.lastProfile), false);
   }
 });
 </script>

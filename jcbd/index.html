@@ -217,9 +217,18 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
 .ttg-col{background:var(--card-2);border:1px solid var(--line);border-radius:8px;padding:6px 4px;text-align:center;font-size:11.5px;font-variant-numeric:tabular-nums}
 .ttg-bar-track{height:44px;display:flex;align-items:flex-end;justify-content:center;margin:4px 0}
 .ttg-bar-fill{width:64%;border-radius:4px 4px 0 0;background:var(--brand)}
+.fav-btn{
+  background:var(--card-2);border:1px solid var(--line);color:var(--muted);
+  border-radius:7px;padding:3px 9px;font-size:12px;font-weight:700;cursor:pointer;
+  display:inline-flex;align-items:center;gap:4px;white-space:nowrap;
+}
+.fav-btn:hover{border-color:var(--amber);color:var(--amber)}
+.fav-btn.is-fav{border-color:rgba(245,158,11,.55);background:rgba(245,158,11,.15);color:var(--amber)}
+.chip.fav.active{background:rgba(245,158,11,.18);border-color:var(--amber);color:var(--amber)}
+.modal-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:flex-end}
 .foot{margin-top:22px;text-align:center;font-size:12px;color:var(--muted);padding-bottom:60px}
 </style>
-<script>window.__JCBD_CONFIG__={"index_url": "data/jcbd_index.json", "picks_url": "data/jcbd_picks.json", "day_url_tpl": "data/days/{date}.json", "data_url": "data/jcbd_board.json", "radar_url": "../radar/", "score_url": "../score/"};</script>
+<script>window.__JCBD_CONFIG__={"index_url": "data/jcbd_index.json", "picks_url": "data/jcbd_picks.json", "day_url_tpl": "data/days/{date}.json", "data_url": "data/jcbd_board.json", "radar_url": "../radar/", "score_url": "../score/", "source_mode": "static", "hide_open_picks": false, "updated_at": "2026-12-29 14:17"};</script>
 </head>
 <body>
 <header>
@@ -232,6 +241,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
   </div>
   <div class="header-tools">
     <a class="hbtn" href="../">🏠 门户</a>
+    <a class="hbtn" href="../#method">📖 口径说明</a>
     <a class="hbtn" id="lnkRadar" href="../radar/">📊 v5.3.4 主看板</a>
     <a class="hbtn" id="lnkScore" href="../score/">🎯 全赛池波胆</a>
     <button class="hbtn" id="btnPlayGuide" type="button">📖 玩法规律</button>
@@ -264,13 +274,14 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     </div>
     <div class="tb-row">
       <div class="chip-group" id="signalChips">
-        <button class="chip active" data-sig="all">全部场次</button>
-        <button class="chip pick" data-sig="pick">★ 主线推单</button>
-        <button class="chip" data-sig="steady">🛡️ 高胜率稳胆(≥50%)</button>
-        <button class="chip" data-sig="posev">💎 保守正EV(≥32%)</button>
-        <button class="chip" data-sig="watch">👀 盯盘/待确认</button>
-        <button class="chip" data-sig="open">未开赛</button>
-        <button class="chip" data-sig="finished">已完场</button>
+        <button class="chip active" data-sig="all" type="button">全部场次</button>
+        <button class="chip pick" data-sig="pick" type="button">★ 主线推单</button>
+        <button class="chip" data-sig="steady" type="button">🛡️ 高胜率稳胆(≥50%)</button>
+        <button class="chip" data-sig="posev" type="button">💎 保守正EV(≥32%)</button>
+        <button class="chip" data-sig="watch" type="button">👀 盯盘/待确认</button>
+        <button class="chip" data-sig="open" type="button">未开赛</button>
+        <button class="chip" data-sig="finished" type="button">已完场</button>
+        <button class="chip fav" data-sig="fav" type="button" title="仅筛选当前浏览器本地关注的场次（不写入链接与服务器）">☆ 仅看关注</button>
       </div>
       <div class="chip-group">
         <input type="text" id="searchBox" placeholder="搜 周一001 / 北单080 / 联赛 / 球队 / 盘口" style="width:240px">
@@ -302,7 +313,12 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
         <h2 id="modalTitle">盘面详情</h2>
         <div id="modalSub" style="font-size:12.5px;color:var(--muted);margin-top:3px"></div>
       </div>
-      <button class="hbtn" id="btnCloseModal" type="button">✕ 关闭</button>
+      <div class="modal-actions">
+        <button class="fav-btn hidden" id="btnModalFav" type="button" aria-pressed="false" title="本地关注（仅存浏览器，与波胆页共享）">☆ 关注</button>
+        <button class="hbtn hidden" id="btnModalCopyLink" type="button" title="复制本场公开深链">🔗 复制深链</button>
+        <a class="hbtn hidden" id="lnkModalScore" href="../score/">↗ 波胆面板</a>
+        <button class="hbtn" id="btnCloseModal" type="button">✕ 关闭</button>
+      </div>
     </div>
     <div id="modalBody"></div>
   </div>
@@ -315,6 +331,99 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
   const PICKS_URL = CFG.picks_url || 'data/jcbd_picks.json';
   const DAY_URL_TPL = CFG.day_url_tpl || 'data/days/{date}.json';
   const LEGACY_URL = CFG.data_url || 'data/jcbd_board.json';
+  const FAV_KEY = 'fq_favorites_v1';
+  const FAV_TTL_MS = 60 * 24 * 3600 * 1000;
+  const FAV_MAX_ITEMS = 500;
+  const VALID_POOLS = new Set(['all', 'jc', 'bd', 'both']);
+  const VALID_SIGS_URL = new Set(['all', 'pick', 'steady', 'posev', 'watch', 'open', 'finished']);
+  const VALID_VIEWS = new Set(['card', 'table']);
+  const memStore = Object.create(null);
+  let favCache = null;
+
+  function safeStorageGet(key) {
+    try {
+      const v = window.localStorage.getItem(key);
+      if (v == null) {
+        delete memStore[key];
+        return null;
+      }
+      memStore[key] = v;
+      return v;
+    } catch (_e) {
+      return Object.prototype.hasOwnProperty.call(memStore, key) ? memStore[key] : null;
+    }
+  }
+  function safeStorageSet(key, val) {
+    const s = String(val);
+    memStore[key] = s;
+    try { window.localStorage.setItem(key, s); } catch (_e) {}
+  }
+  function normMid(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s || s.length > 40 || /\s/.test(s)) return '';
+    return s;
+  }
+  function pruneFavItems(rawItems) {
+    const now = Date.now();
+    const maxFutureTs = now + 5 * 60 * 1000;
+    const pairs = [];
+    if (rawItems && typeof rawItems === 'object' && !Array.isArray(rawItems)) {
+      for (const [k, v] of Object.entries(rawItems)) {
+        const mid = normMid(k);
+        if (!mid || typeof v !== 'number' || !Number.isFinite(v) || v <= 0) continue;
+        if (v > maxFutureTs) continue;
+        if ((now - v) > FAV_TTL_MS) continue;
+        pairs.push([mid, v]);
+      }
+    }
+    pairs.sort((a, b) => b[1] - a[1]);
+    const out = Object.create(null);
+    for (const [mid, ts] of pairs.slice(0, FAV_MAX_ITEMS)) out[mid] = ts;
+    return out;
+  }
+  function loadFavItems() {
+    if (favCache) return favCache;
+    try {
+      const raw = safeStorageGet(FAV_KEY);
+      if (!raw) {
+        favCache = Object.create(null);
+        return favCache;
+      }
+      const parsed = JSON.parse(raw);
+      const items = (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.items)
+        ? pruneFavItems(parsed.items)
+        : Object.create(null);
+      favCache = items;
+      return favCache;
+    } catch (_e) {
+      favCache = Object.create(null);
+      return favCache;
+    }
+  }
+  function saveFavItems(items) {
+    const pruned = pruneFavItems(items);
+    favCache = pruned;
+    safeStorageSet(FAV_KEY, JSON.stringify({ v: 1, items: pruned }));
+    return pruned;
+  }
+  function isFavMid(rawMid) {
+    const mid = normMid(rawMid);
+    if (!mid) return false;
+    return Object.prototype.hasOwnProperty.call(loadFavItems(), mid);
+  }
+  function favCount() {
+    return Object.keys(loadFavItems()).length;
+  }
+  function toggleFavMid(rawMid) {
+    const mid = normMid(rawMid);
+    if (!mid) return false;
+    const cur = Object.assign(Object.create(null), loadFavItems());
+    const nextState = !Object.prototype.hasOwnProperty.call(cur, mid);
+    if (nextState) cur[mid] = Date.now();
+    else delete cur[mid];
+    saveFavItems(cur);
+    return nextState;
+  }
 
   const state = {
     sharded: true,
@@ -328,9 +437,12 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     sig: 'all',
     q: '',
     view: 'card',
-    oddsFmt: localStorage.getItem('fq_jcbd_odds_fmt') || 'dec',
+    oddsFmt: safeStorageGet('fq_jcbd_odds_fmt') || 'dec',
     parlay: [],         // [{mid, home, away, label, odds, prob_raw, prob_pct, payout_pct, ev_pct}]
     parlayNotice: '',
+    pendingMid: '',
+    openModalMid: '',
+    initHandled: false,
     timer: null,
   };
 
@@ -400,10 +512,75 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     open: ['在途', 'a'],
   }[o] || ['—', '']);
 
+  function buildScoreLink(m) {
+    const base = CFG.score_url || '../score/';
+    const mid = normMid(m && m.mid);
+    const qs = new URLSearchParams();
+    if (m && m.date && /^\d{4}-\d{2}-\d{2}$/.test(String(m.date))) qs.set('date', String(m.date));
+    if (mid) qs.set('mid', mid);
+    const qstr = qs.toString();
+    return qstr ? `${base}${base.includes('?') ? '&' : '?'}${qstr}` : base;
+  }
+
+  function buildShareUrl(midOverride, dateOverride) {
+    const qs = new URLSearchParams();
+    const dVal = dateOverride != null ? String(dateOverride) : String(state.date || '');
+    if (dVal && (dVal === '__ALL__' || /^\d{4}-\d{2}-\d{2}$/.test(dVal))) qs.set('date', dVal);
+    if (state.pool !== 'all' && VALID_POOLS.has(state.pool)) qs.set('pool', state.pool);
+    // 私人本地关注筛选绝不写入分享 URL
+    if (state.sig !== 'all' && VALID_SIGS_URL.has(state.sig)) qs.set('sig', state.sig);
+    if (state.view !== 'card' && VALID_VIEWS.has(state.view)) qs.set('view', state.view);
+    const midVal = normMid(midOverride !== undefined ? midOverride : state.openModalMid);
+    if (midVal) qs.set('mid', midVal);
+    const qstr = qs.toString();
+    const hash = (window.location && window.location.hash) || '';
+    return `${(window.location && window.location.pathname) || ''}${qstr ? '?' + qstr : ''}${hash}`;
+  }
+
+  function syncUrlParams() {
+    try {
+      if (window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState(null, '', buildShareUrl());
+      }
+    } catch (_e) {}
+  }
+
+  function parseInitUrlParams() {
+    try {
+      const qs = new URLSearchParams((window.location && window.location.search) || '');
+      const d = (qs.get('date') || '').trim();
+      if (d === '__ALL__' || /^\d{4}-\d{2}-\d{2}$/.test(d)) state.date = d;
+      const p = (qs.get('pool') || '').trim();
+      if (VALID_POOLS.has(p)) state.pool = p;
+      const s = (qs.get('sig') || '').trim();
+      if (VALID_SIGS_URL.has(s)) state.sig = s;
+      const v = (qs.get('view') || '').trim();
+      if (VALID_VIEWS.has(v)) state.view = v;
+      state.pendingMid = normMid(qs.get('mid'));
+    } catch (_e) {}
+  }
+
+  function applyFilterUiState() {
+    $('poolChips').querySelectorAll('.chip[data-pool]').forEach((x) => x.classList.toggle('active', x.dataset.pool === state.pool));
+    $('signalChips').querySelectorAll('.chip[data-sig]').forEach((x) => x.classList.toggle('active', x.dataset.sig === state.sig));
+    $('btnViewCard').classList.toggle('active', state.view === 'card');
+    $('btnViewTable').classList.toggle('active', state.view === 'table');
+  }
+
+  function updateFavChipLabel() {
+    const chip = $('signalChips').querySelector('button.chip[data-sig="fav"]');
+    if (!chip) return;
+    const n = favCount();
+    chip.textContent = n > 0 ? `★ 仅看关注 (${n})` : '☆ 仅看关注';
+  }
+
+  parseInitUrlParams();
   if (CFG.radar_url) $('lnkRadar').href = CFG.radar_url;
   if (CFG.score_url) $('lnkScore').href = CFG.score_url;
-  if (localStorage.getItem('fq_theme') === 'light') document.body.classList.add('theme-light');
+  if (safeStorageGet('fq_theme') === 'light') document.body.classList.add('theme-light');
   $('btnOddsFmt').textContent = state.oddsFmt === 'dec' ? '欧赔 1.xx' : '港水 0.xx';
+  applyFilterUiState();
+  updateFavChipLabel();
 
   function poolBadgesHtml(m) {
     const out = [];
@@ -462,6 +639,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
       if (state.sig === 'watch' && !(m.mainline && (m.mainline.has_watch || m.mainline.has_pick))) return false;
       if (state.sig === 'open' && (m.finished || m.aborted)) return false;
       if (state.sig === 'finished' && !m.finished) return false;
+      if (state.sig === 'fav' && !isFavMid(m.mid)) return false;
       if (q) {
         const pickTxt = ((m.mainline && m.mainline.picks) || []).map((p) => `${p.pick_str} ${p.rec_book} ${p.grade}`).join(' ');
         const legTxt = [
@@ -693,6 +871,14 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
       </div>`;
   }
 
+  function renderFavBtnHtml(rawMid, compact=false) {
+    const mid = normMid(rawMid);
+    if (!mid) return '';
+    const active = isFavMid(mid);
+    const label = compact ? (active ? '★' : '☆') : (active ? '★ 已关注' : '☆ 关注');
+    return `<button class="fav-btn${active ? ' is-fav' : ''}" data-fav-mid="${esc(mid)}" type="button" title="${active ? '取消本地关注' : '加入本地关注（仅本机存储）'}">${label}</button>`;
+  }
+
   function renderProfilePane(m) {
     const p = m.profile || {};
     if (!m.has_profile) {
@@ -722,11 +908,15 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
       : '';
     const pitBadge = p.pit_prematch === false ? '<span class="tag rev" style="margin-left:4px">非赛前PIT</span>' : '';
     const lamBadge = tf && tf.high_lam_warn ? '<span class="tag warn" style="margin-left:4px">高球低命中</span>' : '';
+    const scoreHref = normMid(m.mid) ? buildScoreLink(m) : '';
     return `
       <div class="pane">
         <div class="pane-title">
           <span>🎯 <b>盘面波胆</b>${pitBadge}${p.anchor_fallback?'<span class="tag warn" style="margin-left:4px">低返还fb=1</span>':''}${pred.warn?`<span class="tag warn" style="margin-left:4px">厚尾 ${esc(pred.label||'')}</span>`:''}${lamBadge}</span>
-          <button class="detail-btn" data-mid="${esc(m.mid)}" type="button">玩法深究 &amp; 5×5矩阵</button>
+          <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            ${scoreHref ? `<a class="detail-btn" href="${esc(scoreHref)}">↗ 波胆</a>` : ''}
+            <button class="detail-btn" data-mid="${esc(m.mid)}" type="button">玩法深究 &amp; 5×5矩阵</button>
+          </span>
         </div>
         <div class="prof-grid-meta">
           <span>λH/λA <b>${fmtNum(p.lh,2)} / ${fmtNum(p.la,2)}</b> (Λ=<b>${fmtNum(p.Lam,2)}</b>)</span>
@@ -765,6 +955,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
               <span class="teams">${esc(m.home)}${scHtml}${esc(m.away)}</span>
             </div>
             <div class="mc-meta">
+              ${renderFavBtnHtml(m.mid, false)}
               <span>开赛 <b>${esc(m.kickoff || m.date)}</b></span>
               ${dlTxt ? `<span>${esc(dlTxt)}</span>` : ''}
               <span class="tag ${stCls}">${esc(m.status)}</span>
@@ -802,6 +993,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
       const playCell = cellParts.join('') || '<span style="color:var(--muted)">空选</span>';
       const rec3 = (p.rec3 || []).map((x) => `${x.score}(${fmtNum(x.prob_pct,0)}%)`).join(' / ') || '—';
       const scCell = m.ft_score ? `<span class="tag a">${esc(m.ft_score)}</span>` : (m.live_score ? `<span class="tag warn">${esc(m.live_score)}</span>` : 'vs');
+      const scoreHref = normMid(m.mid) ? buildScoreLink(m) : '';
       return `
         <tr>
           <td>${poolBadgesHtml(m)}</td>
@@ -812,7 +1004,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
           <td>${playCell}</td>
           <td>${m.has_profile ? `${fmtNum(p.ph_pct,0)}/${fmtNum(p.pd_pct,0)}/${fmtNum(p.pa_pct,0)}%` : '—'}</td>
           <td>${esc(rec3)}</td>
-          <td>${m.has_profile ? `<button class="detail-btn" data-mid="${esc(m.mid)}" type="button">深究</button>` : '—'}</td>
+          <td style="white-space:nowrap">${renderFavBtnHtml(m.mid, true)} ${m.has_profile ? `<button class="detail-btn" data-mid="${esc(m.mid)}" type="button">深究</button>` : ''} ${scoreHref ? `<a class="detail-btn" href="${esc(scoreHref)}">波胆</a>` : ''}</td>
         </tr>`;
     }).join('');
     $('tableWrap').innerHTML = `
@@ -890,11 +1082,40 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     return blocks.length ? `<div class="pane"><div class="pane-title"><span>📐 <b>竞彩 / 北单双轨玩法深究 (COM-Biv K3T)</b></span><span>严格只读</span></div>${blocks.join('')}</div>` : '';
   }
 
-  function openDetailModal(mid) {
-    const m = state.matchesByMid[String(mid)];
+  function refreshModalFavBtn() {
+    const btn = $('btnModalFav');
+    if (!btn) return;
+    const mid = normMid(state.openModalMid);
+    if (!mid) {
+      btn.classList.add('hidden');
+      return;
+    }
+    btn.classList.remove('hidden');
+    btn.dataset.favMid = mid;
+    const active = isFavMid(mid);
+    btn.classList.toggle('is-fav', active);
+    btn.textContent = active ? '★ 已关注' : '☆ 关注';
+    btn.title = active ? '取消本地关注' : '加入本地关注（仅本机存储）';
+  }
+
+  function openDetailModal(mid, updateUrl=true) {
+    const targetMid = normMid(mid);
+    const m = targetMid ? state.matchesByMid[targetMid] : null;
     if (!m) return;
+    state.openModalMid = targetMid;
     $('modalTitle').textContent = `${m.home} ${m.ft_score ? '('+m.ft_score+')' : (m.live_score ? '[进行中 '+m.live_score+']' : 'vs')} ${m.away}`;
     $('modalSub').innerHTML = `${poolBadgesHtml(m)} &nbsp; ${esc(m.league)} · 开赛 ${esc(m.kickoff || m.date)} · mid=${esc(m.mid)}`;
+    refreshModalFavBtn();
+    const copyBtn = $('btnModalCopyLink');
+    if (copyBtn) {
+      copyBtn.classList.remove('hidden');
+      copyBtn.textContent = '🔗 复制链接';
+    }
+    const lnkScore = $('lnkModalScore');
+    if (lnkScore) {
+      lnkScore.classList.remove('hidden');
+      lnkScore.href = buildScoreLink(m);
+    }
     const p = m.profile || {};
     let hmHtml = '<div class="empty-main">暂无 5×5 波胆矩阵。</div>';
     if (Array.isArray(p.grid_5x5) && p.grid_5x5.length) {
@@ -937,9 +1158,22 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
         </div>
       </div>`;
     $('modalBg').classList.remove('hidden');
+    if (updateUrl) syncUrlParams();
+  }
+
+  function closeDetailModal() {
+    $('modalBg').classList.add('hidden');
+    if (state.openModalMid) {
+      state.openModalMid = '';
+      syncUrlParams();
+    }
   }
 
   function openPlayGuideModal() {
+    state.openModalMid = '';
+    if ($('btnModalFav')) $('btnModalFav').classList.add('hidden');
+    if ($('btnModalCopyLink')) $('btnModalCopyLink').classList.add('hidden');
+    if ($('lnkModalScore')) $('lnkModalScore').classList.add('hidden');
     $('modalTitle').textContent = '📖 竞彩 · 北单「胜率 × EV」联合审计玩法速查 (v2)';
     $('modalSub').textContent = '基于 63,391 场 COM-Biv K3T 校准 + 977 笔 v5.3.4 跨市场实测 + Antigravity × Codex 联合审计';
     $('modalBody').innerHTML = `
@@ -1127,10 +1361,14 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
   }
 
   function renderAll() {
+    updateFavChipLabel();
     const rows = filteredMatches();
     renderKpis(rows);
     $('emptyWrap').classList.toggle('hidden', rows.length > 0);
     if (!rows.length) {
+      $('emptyWrap').textContent = state.sig === 'fav'
+        ? '当前日期/条件下暂无已关注场次（可切换「近7日汇总」或点击场次右上角「☆ 关注」收藏，本地与波胆面板共享）。'
+        : '当前筛选条件下暂无竞彩 / 北单场次（可切换日期或放宽筛选条件）。';
       $('cardsWrap').classList.add('hidden');
       $('tableWrap').classList.add('hidden');
       return;
@@ -1247,10 +1485,35 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
       reconcileParlay();
       const dm = idxDoc.daemon || {};
       const s = idxDoc.summary || {};
+      const pol = idxDoc.public_policy || {};
+      const srcMode = String(CFG.source_mode || '').toLowerCase() === 'dynamic' ? '动态服务' : '静态快照';
+      const policyTag = pol.hide_open_picks ? ' · <b>主线仅展示已结算</b>' : '';
+      const rosAt = idxDoc.roster_updated_at ? ` · 名录 ${esc(idxDoc.roster_updated_at)}` : '';
       $('syncDot').style.background = 'var(--green)';
-      $('statusLeft').innerHTML = `同步时间 <b>${esc(idxDoc.updated_at || '—')}</b> · ${spanDaysLabel()}名录 <b>${s.total_matches || 0}</b> 场（竞彩 ${s.n_jc||0} / 北单 ${s.n_bd||0} / 主线推单 ${s.n_picks||0} / 稳胆 ${s.n_steady_matches||0} / 保守正EV ${s.n_pos_ev_matches||0}）${dm.status ? ' · 守护：'+esc(dm.status) : ''}`;
+      $('statusLeft').innerHTML = `${srcMode}${policyTag} · 数据时间 <b>${esc(idxDoc.updated_at || '—')}</b> (UTC+8)${rosAt} · ${spanDaysLabel()}名录 <b>${s.total_matches || 0}</b> 场（竞彩 ${s.n_jc||0} / 北单 ${s.n_bd||0} / 主线推单 ${s.n_picks||0} / 稳胆 ${s.n_steady_matches||0} / 保守正EV ${s.n_pos_ev_matches||0}）${dm.status ? ' · 守护：'+esc(dm.status) : ''}`;
       const modeTag = state.sharded ? (nFetched === 0 && !force ? '分片无变更·零重拉' : `按日分片(拉取${nFetched}片)`) : '兼容整包';
       $('statusRight').textContent = force ? `已手动刷新 (${new Date().toLocaleTimeString()}) · ${modeTag}` : `${modeTag} · 60s静默轮询`;
+      if (!state.initHandled) {
+        state.initHandled = true;
+        const wantedMid = normMid(state.pendingMid);
+        state.pendingMid = '';
+        if (wantedMid) {
+          const hit = state.matchesByMid[wantedMid];
+          if (hit) {
+            if (hit.date && state.date !== '__ALL__' && state.date !== hit.date) {
+              state.date = hit.date;
+              $('dateSel').value = state.date;
+              $('dateQuickBar').querySelectorAll('button.chip').forEach((x) => x.classList.toggle('active', x.dataset.date === state.date));
+              await ensureScopeLoaded(false);
+            }
+            renderAll();
+            openDetailModal(hit.mid, true);
+            return;
+          }
+          $('statusRight').textContent = `未找到指定场次 mid=${wantedMid}（已回退默认视图）`;
+          syncUrlParams();
+        }
+      }
       renderAll();
     } catch (err) {
       $('statusLeft').textContent = `加载竞彩/北单融合数据失败：${err.message || err}`;
@@ -1277,11 +1540,13 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     state.date = b.dataset.date;
     $('dateSel').value = state.date;
     $('dateQuickBar').querySelectorAll('button.chip').forEach((x) => x.classList.toggle('active', x.dataset.date === state.date));
+    syncUrlParams();
     onScopeChange();
   });
   $('dateSel').addEventListener('change', (e) => {
     state.date = e.target.value;
     $('dateQuickBar').querySelectorAll('button.chip').forEach((x) => x.classList.toggle('active', x.dataset.date === state.date));
+    syncUrlParams();
     onScopeChange();
   });
   $('poolChips').addEventListener('click', (e) => {
@@ -1289,6 +1554,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     if (!b) return;
     state.pool = b.dataset.pool;
     $('poolChips').querySelectorAll('.chip').forEach((x) => x.classList.toggle('active', x === b));
+    syncUrlParams();
     renderAll();
   });
   $('signalChips').addEventListener('click', (e) => {
@@ -1296,6 +1562,7 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     if (!b) return;
     state.sig = b.dataset.sig;
     $('signalChips').querySelectorAll('.chip').forEach((x) => x.classList.toggle('active', x === b));
+    syncUrlParams();
     onScopeChange();
   });
   $('searchBox').addEventListener('input', (e) => { state.q = e.target.value; renderAll(); });
@@ -1303,12 +1570,14 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
     state.view = 'card';
     $('btnViewCard').classList.add('active');
     $('btnViewTable').classList.remove('active');
+    syncUrlParams();
     renderAll();
   });
   $('btnViewTable').addEventListener('click', () => {
     state.view = 'table';
     $('btnViewTable').classList.add('active');
     $('btnViewCard').classList.remove('active');
+    syncUrlParams();
     renderAll();
   });
   $('btnRefresh').addEventListener('click', () => loadBoard(true));
@@ -1316,24 +1585,32 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
   $('btnClearParlay').addEventListener('click', () => { state.parlay = []; state.parlayNotice = ''; renderParlayBar(); renderAll(); });
   $('btnOddsFmt').addEventListener('click', () => {
     state.oddsFmt = state.oddsFmt === 'dec' ? 'hk' : 'dec';
-    localStorage.setItem('fq_jcbd_odds_fmt', state.oddsFmt);
+    safeStorageSet('fq_jcbd_odds_fmt', state.oddsFmt);
     $('btnOddsFmt').textContent = state.oddsFmt === 'dec' ? '欧赔 1.xx' : '港水 0.xx';
     renderAll();
   });
   $('btnTheme').addEventListener('click', () => {
     document.body.classList.toggle('theme-light');
-    localStorage.setItem('fq_theme', document.body.classList.contains('theme-light') ? 'light' : 'dark');
+    safeStorageSet('fq_theme', document.body.classList.contains('theme-light') ? 'light' : 'dark');
   });
   document.addEventListener('click', (e) => {
+    const favBtn = e.target.closest('.fav-btn[data-fav-mid]');
+    if (favBtn) {
+      if (typeof e.stopPropagation === 'function') e.stopPropagation();
+      toggleFavMid(favBtn.dataset.favMid);
+      refreshModalFavBtn();
+      renderAll();
+      return;
+    }
     const btn = e.target.closest('.detail-btn[data-mid]');
-    if (btn) { openDetailModal(btn.dataset.mid); return; }
+    if (btn) { openDetailModal(btn.dataset.mid, true); return; }
     const addBtn = e.target.closest('[data-add-parlay="1"]');
     if (addBtn) {
       toggleParlayLeg(
         addBtn.dataset.mid, addBtn.dataset.label, addBtn.dataset.odds,
         addBtn.dataset.probraw, addBtn.dataset.prob, addBtn.dataset.payout, addBtn.dataset.ev
       );
-      if (!$('modalBg').classList.contains('hidden')) openDetailModal(addBtn.dataset.mid);
+      if (!$('modalBg').classList.contains('hidden')) openDetailModal(addBtn.dataset.mid, false);
       return;
     }
     const rmBtn = e.target.closest('[data-rm-parlay]');
@@ -1344,8 +1621,41 @@ table.dt tr:hover td{background:rgba(56,189,248,.05)}
       renderAll();
     }
   });
-  $('btnCloseModal').addEventListener('click', () => $('modalBg').classList.add('hidden'));
-  $('modalBg').addEventListener('click', (e) => { if (e.target === $('modalBg')) $('modalBg').classList.add('hidden'); });
+  if ($('btnModalCopyLink')) {
+    $('btnModalCopyLink').addEventListener('click', async () => {
+      const targetMid = normMid(state.openModalMid);
+      const m = targetMid ? state.matchesByMid[targetMid] : null;
+      const relUrl = buildShareUrl(targetMid, m && m.date ? m.date : undefined);
+      const fullUrl = (window.location && window.location.origin ? window.location.origin : '') + relUrl;
+      let ok = false;
+      try {
+        if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(fullUrl);
+          ok = true;
+        }
+      } catch (_e) {}
+      $('btnModalCopyLink').textContent = ok ? '✓ 已复制链接' : '已更新地址栏';
+      syncUrlParams();
+      setTimeout(() => { if ($('btnModalCopyLink')) $('btnModalCopyLink').textContent = '🔗 复制链接'; }, 1800);
+    });
+  }
+  $('btnCloseModal').addEventListener('click', closeDetailModal);
+  $('modalBg').addEventListener('click', (e) => { if (e.target === $('modalBg')) closeDetailModal(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('modalBg').classList.contains('hidden')) closeDetailModal(); });
+  window.addEventListener('storage', (e) => {
+    if (!e || e.key === null || e.key === FAV_KEY) {
+      favCache = null;
+      if (!e || e.key === null) {
+        for (const k of Object.keys(memStore)) delete memStore[k];
+      } else if (e.newValue == null) {
+        delete memStore[FAV_KEY];
+      } else {
+        memStore[FAV_KEY] = String(e.newValue);
+      }
+      refreshModalFavBtn();
+      renderAll();
+    }
+  });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) loadBoard(false); });
 
   loadBoard(false);
